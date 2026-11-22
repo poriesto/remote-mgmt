@@ -256,25 +256,24 @@ function Install-MsiOnRemotePC
 {
     param(
         [string]$ComputerName,
-        [string]$MsiPath,
+        [string]$Msi,
         [string]$MsiArgs
     )
-    try{
-        if(Test-Connection -ComputerName $ComputerName -Count 1 -Quiet)
-        {
-            $InstallString = "/i" + $MsiPath + $MsiArgs
-            Invoke-Command -ComputerName $ComputerName -ScriptBlock{
-                Start-Process msiexec.exe -ArgumentList $InstallString
-            } -ErrorAction Stop
-            return $true
+    Invoke-Command -ComputerName $ComputerName -ScriptBlock {
+        $pathToMsi = "c:\Temp\$using:Msi"
+        if (-not (Test-Path -LiteralPath $pathToMsi)) {
+            throw "MSI package not found on remote computer: $pathToMsi"
         }
-        else
-        {
-            return $false
-        }
-    }
-    catch{
-        return $false
+        else{
+            $arguments = "/i `"$pathToMsi`" $using:MsiArgs"
+            $process = Start-Process -FilePath "msiexec.exe" -ArgumentList $arguments -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+                throw "MSI installation failed with exit code: $($process.ExitCode)"
+            }
+            else {
+                Write-Host "MSI package installed successfully on $using:ComputerName"
+            }
+        }    
     }
 }
 

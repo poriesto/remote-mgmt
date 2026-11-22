@@ -86,7 +86,7 @@ function Write-WsusResultLog {
     }
 }
 
-function Process-WsusComputer {
+function Invoke-WsusComputer {
     param (
         [string]$ComputerName
     )
