@@ -80,56 +80,241 @@ Describe 'remote operation logging' {
             }
         }
     }
+
+    It 'logs a structured update failure with its status message' {
+        $originalLogPath = $env:REMOTEMGMT_LOG_PATH
+        $env:REMOTEMGMT_LOG_PATH = Join-Path $TestDrive 'remote-mgmt-failure.jsonl'
+
+        try {
+            Mock -ModuleName remotemgmt Test-Path { $true }
+            Mock -ModuleName remotemgmt New-PSSession { throw 'no session' }
+
+            $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu' -WarningAction SilentlyContinue
+
+            $result.Status | Should -Be 'Failed'
+
+            $entries = @(
+                Get-Content -LiteralPath $env:REMOTEMGMT_LOG_PATH | ForEach-Object { ConvertFrom-Json $_ }
+            )
+            $entries | Should -HaveCount 2
+            $entries[0].Status | Should -Be 'Started'
+            $entries[1].Status | Should -Be 'Failed'
+            $entries[1].Message | Should -Match 'no session'
+        }
+        finally {
+            if ($null -eq $originalLogPath) {
+                Remove-Item Env:REMOTEMGMT_LOG_PATH -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:REMOTEMGMT_LOG_PATH = $originalLogPath
+            }
+        }
+    }
 }
 
 Describe 'Install-WindowsUpdateOnRemotePC' {
-    It 'copies a local MSU file and installs it remotely' {
+    BeforeEach {
         Mock -ModuleName remotemgmt Test-Path { $true }
-        Mock -ModuleName remotemgmt Copy-Item {}
-        Mock -ModuleName remotemgmt Invoke-Command {}
+        Mock -ModuleName remotemgmt Open-RemoteSession { 'session' }
+        Mock -ModuleName remotemgmt Get-RemoteTempPath { 'C:\Windows\Temp\update.msu' }
+        Mock -ModuleName remotemgmt Copy-UpdateFileToRemotePC {}
+        Mock -ModuleName remotemgmt Remove-RemoteTempFile {}
+        Mock -ModuleName remotemgmt Close-RemoteSession {}
+    }
 
-        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu'
+    It 'copies the update through the WinRM session and returns a structured result' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = 0; TimedOut = $false } }
+        Mock -ModuleName remotemgmt Test-RemoteHotfixInstalled { $true }
 
-        $result | Should -Be $true
-        Should -Invoke -CommandName Copy-Item -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
-            $LiteralPath -contains 'C:\Updates\fix.msu' -and
-            $Destination -match '^\\\\pc01\\C\$\\Windows\\Temp\\[0-9a-f]{32}_.*fix\.msu$'
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\KB5044284.msu'
+
+        $result.ComputerName | Should -Be 'pc01'
+        $result.UpdatePath | Should -Be 'C:\Updates\KB5044284.msu'
+        $result.Status | Should -Be 'Installed'
+        $result.Success | Should -Be $true
+        $result.ExitCode | Should -Be 0
+        $result.NeedsReboot | Should -Be $false
+        $result.Verified | Should -Be $true
+
+        Should -Invoke -CommandName Open-RemoteSession -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $ComputerName -eq 'pc01'
         }
-        Should -Invoke -CommandName Invoke-Command -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
-            $ComputerName -eq 'pc01' -and $ErrorAction -eq 'Stop'
+        Should -Invoke -CommandName Get-RemoteTempPath -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $FileName -like '*_KB5044284.msu'
+        }
+        Should -Invoke -CommandName Copy-UpdateFileToRemotePC -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $SourcePath -eq 'C:\Updates\KB5044284.msu' -and
+            $DestinationPath -eq 'C:\Windows\Temp\update.msu'
+        }
+        Should -Invoke -CommandName Invoke-RemoteWusaInstall -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $RemotePath -eq 'C:\Windows\Temp\update.msu' -and
+            $Mode -eq '/quiet /norestart' -and
+            $TimeoutSeconds -eq 1800
+        }
+        Should -Invoke -CommandName Test-RemoteHotfixInstalled -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $Kb -eq 'KB5044284'
+        }
+        Should -Invoke -CommandName Remove-RemoteTempFile -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $RemotePath -eq 'C:\Windows\Temp\update.msu'
+        }
+        Should -Invoke -CommandName Close-RemoteSession -ModuleName remotemgmt -Times 1 -Exactly
+    }
+
+    It 'passes the requested install mode and timeout to the remote installer' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = 0; TimedOut = $false } }
+
+        $null = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu' `
+            -InstallMode '/passive /log:C:\Temp\wusa.log' -TimeoutSeconds 60 -SkipVerification
+
+        Should -Invoke -CommandName Invoke-RemoteWusaInstall -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $Mode -eq '/passive /log:C:\Temp\wusa.log' -and $TimeoutSeconds -eq 60
         }
     }
 
-    It 'does not copy or install when the update file is missing' {
+    It 'reports a required reboot for exit code 3010' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = 3010; TimedOut = $false } }
+
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu'
+
+        $result.Status | Should -Be 'RebootRequired'
+        $result.NeedsReboot | Should -Be $true
+        $result.Success | Should -Be $true
+        $result.ExitCode | Should -Be 3010
+    }
+
+    It 'treats an already installed update as success' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = 2359302; TimedOut = $false } }
+
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu'
+
+        $result.Status | Should -Be 'AlreadyInstalled'
+        $result.Success | Should -Be $true
+        $result.NeedsReboot | Should -Be $false
+    }
+
+    It 'decodes an HRESULT reported as a negative process exit code' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = -2145124329; TimedOut = $false } }
+
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu'
+
+        $result.Status | Should -Be 'NotApplicable'
+        $result.Success | Should -Be $false
+        $result.Message | Should -Match '0x80240017'
+    }
+
+    It 'reports a failed installer exit code' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = 87; TimedOut = $false } }
+
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu' -WarningAction SilentlyContinue
+
+        $result.Status | Should -Be 'Failed'
+        $result.Success | Should -Be $false
+        $result.Message | Should -Match '87'
+    }
+
+    It 'stops a hung installer when the timeout expires' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = -1; TimedOut = $true } }
+
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu' -WarningAction SilentlyContinue
+
+        $result.Status | Should -Be 'Timeout'
+        $result.Success | Should -Be $false
+        $result.ExitCode | Should -Be -1
+        $result.Message | Should -Match 'таймаут'
+    }
+
+    It 'cleans up the remote file and session when installation fails' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { throw 'installer crashed' }
+
+        $null = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu' -WarningAction SilentlyContinue
+
+        Should -Invoke -CommandName Remove-RemoteTempFile -ModuleName remotemgmt -Times 1 -Exactly
+        Should -Invoke -CommandName Close-RemoteSession -ModuleName remotemgmt -Times 1 -Exactly
+    }
+
+    It 'fails fast when the update file is missing' {
         Mock -ModuleName remotemgmt Test-Path { $false }
-        Mock -ModuleName remotemgmt Copy-Item {}
-        Mock -ModuleName remotemgmt Invoke-Command {}
 
-        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\missing.msu'
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\missing.msu' -WarningAction SilentlyContinue
 
-        $result | Should -Be $false
-        Should -Invoke -CommandName Copy-Item -ModuleName remotemgmt -Times 0 -Exactly
-        Should -Invoke -CommandName Invoke-Command -ModuleName remotemgmt -Times 0 -Exactly
+        $result.Status | Should -Be 'Failed'
+        $result.Success | Should -Be $false
+        $result.Message | Should -Match 'не найден'
+        Should -Invoke -CommandName Open-RemoteSession -ModuleName remotemgmt -Times 0 -Exactly
+        Should -Invoke -CommandName Copy-UpdateFileToRemotePC -ModuleName remotemgmt -Times 0 -Exactly
+    }
+
+    It 'rejects files that are not .msu' {
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.cab' -WarningAction SilentlyContinue
+
+        $result.Status | Should -Be 'Failed'
+        $result.Message | Should -Match '\.msu'
+        Should -Invoke -CommandName Open-RemoteSession -ModuleName remotemgmt -Times 0 -Exactly
+    }
+
+    It 'rejects an install mode that is not a switch' {
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu' `
+            -InstallMode 'quiet' -WarningAction SilentlyContinue
+
+        $result.Status | Should -Be 'Failed'
+        $result.Message | Should -Match 'начинаться'
+        Should -Invoke -CommandName Open-RemoteSession -ModuleName remotemgmt -Times 0 -Exactly
+    }
+
+    It 'reports a failure when the remoting session cannot be opened' {
+        Mock -ModuleName remotemgmt Open-RemoteSession { throw 'no session' }
+
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\fix.msu' -WarningAction SilentlyContinue
+
+        $result.Status | Should -Be 'Failed'
+        $result.Message | Should -Match 'no session'
+        Should -Invoke -CommandName Copy-UpdateFileToRemotePC -ModuleName remotemgmt -Times 0 -Exactly
+        Should -Invoke -CommandName Close-RemoteSession -ModuleName remotemgmt -Times 0 -Exactly
+    }
+
+    It 'flags the update as unverified when Get-HotFix does not list the KB' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = 0; TimedOut = $false } }
+        Mock -ModuleName remotemgmt Test-RemoteHotfixInstalled { $false }
+
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\KB5044284.msu'
+
+        $result.Status | Should -Be 'Installed'
+        $result.Verified | Should -Be $false
+        $result.Message | Should -Match 'не найден в Get-HotFix'
+    }
+
+    It 'skips verification when -SkipVerification is used' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = 0; TimedOut = $false } }
+        Mock -ModuleName remotemgmt Test-RemoteHotfixInstalled { $true }
+
+        $result = Install-WindowsUpdateOnRemotePC -ComputerName 'pc01' -UpdatePath 'C:\Updates\KB5044284.msu' -SkipVerification
+
+        $result.Verified | Should -BeNullOrEmpty
+        Should -Invoke -CommandName Test-RemoteHotfixInstalled -ModuleName remotemgmt -Times 0 -Exactly
     }
 }
 
 Describe 'Install-WindowsUpdateFromRepositoryOnRemotePC' {
-    It 'copies the update from the repository and installs it remotely' {
+    BeforeEach {
         Mock -ModuleName remotemgmt Test-Path { $true }
-        Mock -ModuleName remotemgmt Copy-Item {}
-        Mock -ModuleName remotemgmt Invoke-Command {}
+        Mock -ModuleName remotemgmt Open-RemoteSession { 'session' }
+        Mock -ModuleName remotemgmt Get-RemoteTempPath { 'C:\Windows\Temp\update.msu' }
+        Mock -ModuleName remotemgmt Copy-UpdateFileToRemotePC {}
+        Mock -ModuleName remotemgmt Remove-RemoteTempFile {}
+        Mock -ModuleName remotemgmt Close-RemoteSession {}
+    }
+
+    It 'copies the update from the repository and installs it remotely' {
+        Mock -ModuleName remotemgmt Invoke-RemoteWusaInstall { [pscustomobject]@{ ExitCode = 0; TimedOut = $false } }
 
         $result = Install-WindowsUpdateFromRepositoryOnRemotePC `
             -ComputerName 'pc01' `
             -RepositoryPath '\\fileserver\Updates\fix.msu'
 
-        $result | Should -Be $true
-        Should -Invoke -CommandName Copy-Item -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
-            $LiteralPath -contains '\\fileserver\Updates\fix.msu' -and
-            $Destination -match '^\\\\pc01\\C\$\\Windows\\Temp\\[0-9a-f]{32}_.*fix\.msu$'
-        }
-        Should -Invoke -CommandName Invoke-Command -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
-            $ComputerName -eq 'pc01' -and $ErrorAction -eq 'Stop'
+        $result.Status | Should -Be 'Installed'
+        $result.Success | Should -Be $true
+        Should -Invoke -CommandName Copy-UpdateFileToRemotePC -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $SourcePath -eq '\\fileserver\Updates\fix.msu' -and $DestinationPath -eq 'C:\Windows\Temp\update.msu'
         }
     }
 }
@@ -249,13 +434,14 @@ Describe 'Start-RemoteProgram' {
 Describe 'Get-WinBuild' {
     It 'returns Windows product and build information' {
         Mock -ModuleName remotemgmt Invoke-Command {
-            [pscustomobject]@{ ProductName = 'Windows'; DisplayVersion = '23H2'; UBR = 1000 }
+            [pscustomobject]@{ ProductName = 'Windows'; DisplayVersion = '23H2'; ReleaseId = '2009'; UBR = 1000 }
         }
 
         $result = Get-WinBuild -ComputerName 'pc01'
 
         $result.ProductName | Should -Be 'Windows'
         $result.DisplayVersion | Should -Be '23H2'
+        $result.ReleaseId | Should -Be '2009'
         $result.UBR | Should -Be 1000
         Should -Invoke -CommandName Invoke-Command -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter { $ComputerName -eq 'pc01' }
     }
@@ -323,6 +509,23 @@ Describe 'Install-MsiOnRemotePC' {
         $result = Install-MsiOnRemotePC -ComputerName 'pc01' -MsiPath 'C:\Temp\app.msi' -MsiArgs ' /quiet'
 
         $result | Should -Be $false
+    }
+
+    It 'passes the MSI path, arguments and timeout to the remote installer' {
+        Mock -ModuleName remotemgmt Test-Connection { $true }
+        Mock -ModuleName remotemgmt Invoke-Command {}
+
+        $null = Install-MsiOnRemotePC -ComputerName 'pc01' -MsiPath 'D:\Packages\app.msi' `
+            -MsiArgs '/quiet /norestart' -TimeoutSeconds 600
+
+        Should -Invoke -CommandName Invoke-Command -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $ArgumentList[0] -eq 'D:\Packages\app.msi' -and
+            $ArgumentList[1] -eq '/quiet /norestart' -and
+            $ArgumentList[2] -eq 600
+        }
+        Should -Invoke -CommandName Test-Connection -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $ComputerName -eq 'pc01' -and $Quiet -eq $true
+        }
     }
 }
 

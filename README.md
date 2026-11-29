@@ -76,7 +76,11 @@ Get-LocalAdmin -ComputerName PC01
 Copy-ToRemotePC -ComputerName PC01 -SourcePath "C:\Temp\setup.msi" -RemotePath "C$\Temp"
 Start-ServiceOnRemotePC -ComputerName PC01 -ServiceName "wuauserv"
 Start-WsusAgent -ComputerName PC01
-Install-WindowsUpdateOnRemotePC -ComputerName PC01 -UpdatePath "C:\Updates\windows-update.msu"
+$result = Install-WindowsUpdateOnRemotePC -ComputerName PC01 -UpdatePath "C:\Updates\windows-update.msu"
+$result.Status     # Installed, RebootRequired, AlreadyInstalled, NotApplicable, Cancelled, AccessDenied, Timeout, Failed
+$result.Success    # $true для Installed, RebootRequired и AlreadyInstalled
+$result.ExitCode   # код возврата wusa.exe
+$result.Verified   # $true/$false/$null — найден ли KB через Get-HotFix
 Install-WindowsUpdateFromRepositoryOnRemotePC -ComputerName PC01 -RepositoryPath "\\fileserver\Updates\windows-update.msu"
 Find-PCbyUser -Username "ivanov" # ищет по атрибуту LastLogonUser
 Find-PCbyUserInDescription -Username "ivanov" # ищет "ivanov" в поле Description компьютера в Active Directory
@@ -88,7 +92,25 @@ Enable-RemoteRegistryOnRemotePC -ComputerName PC01
 Disable-RemoteRegistryOnRemotePC -ComputerName PC01
 ```
 
-Для обеих функций используется файл формата `.msu`. Файл копируется в `C:\Windows\Temp` целевого компьютера, устанавливается через `wusa.exe` в тихом режиме, после чего временная копия удаляется. При установке из хранилища путь к файлу должен быть доступен компьютеру, с которого запускается команда. Нужны права на запись в административную шару `C$` целевой машины и доступ к ней по сети.
+Для обеих функций установки обновлений принимается файл `.msu` (для `.cab` нужен DISM). Файл передаётся на целевой компьютер в `%SystemRoot%\Temp` через сессию PowerShell Remoting (`Copy-Item -ToSession`), поэтому административная шара `C$` и SMB не требуются — достаточно работающего WinRM. Установка выполняется `wusa.exe` в режиме `/quiet /norestart`; режим меняется параметром `-InstallMode`, предельное время ожидания — параметром `-TimeoutSeconds` (по умолчанию 1800 секунд, после чего процесс установки останавливается и возвращается статус `Timeout`). Временная копия удаляется в любом случае, включая ошибку установки.
+
+Функции возвращают не `$true`/`$false`, а объект результата: `ComputerName`, `UpdatePath`, `Status`, `Success`, `ExitCode`, `NeedsReboot`, `Verified`, `Duration`, `Message`. Коды `wusa.exe` расшифровываются в `Status`: `3010` → `RebootRequired`, `2359302` (уже установлено) → `AlreadyInstalled`, `0x80240017` (не применимо) → `NotApplicable`, `0x8024000B` → `Cancelled`, `0x80070005` → `AccessDenied`. Если в имени файла есть номер KB (например `windows10.0-kb5044284-x64.msu`), после установки выполняется проверка `Get-HotFix`; отсутствие KB там не считается провалом установки, но отражается в `Verified` и `Message`, потому что часть обновлений не попадает в `Win32_QuickFixEngineering` до перезагрузки.
+
+В журнале операций фиксируется итог вызова: для неуспешной установки в `Message` попадают `Status` и причина, для успешной — `Succeeded`.
+
+`Install-MsiOnRemotePC` устанавливает MSI, который уже лежит на целевом компьютере: `-MsiPath` — полный путь на целевой машине, `-MsiArgs` — дополнительные ключи `msiexec`, `-TimeoutSeconds` — предельное время ожидания (по умолчанию 1800 секунд). Функция проверяет доступность компьютера и возвращает `$true`/`$false`; коды `3010` и `1641` считаются успешной установкой с предупреждением о необходимой перезагрузке. Доставить файл на целевую машину можно заранее через `Copy-ToRemotePC`.
+
+## Пакетная установка MSU-обновления
+
+Сценарий `installwinupdatefromfile.ps1` устанавливает одно и то же обновление `.msu` на группу компьютеров. Список берётся из файла, группы Active Directory (с вложенными группами) или из домена (только включённые клиентские Windows).
+
+```powershell
+.\installwinupdatefromfile.ps1 -UpdateFilePath C:\Updates\KB5044284.msu -AdGroupName Workstations
+```
+
+Без параметров сценарий спрашивает источник списка в интерактивном меню. Перед установкой проверяется доступность WinRM (`Test-WSMan`), поэтому недоступные компьютеры попадают в отчёт как `Unreachable` и не задерживают обработку. По завершении выводится сводка по статусам, список компьютеров, требующих перезагрузки, и CSV-отчёт `update_result_<дата>.csv` в каталоге сценария; если есть неуспешные компьютеры, сценарий завершается с кодом 1.
+
+Поддерживаются `-WhatIf`, `-InstallMode`, `-TimeoutSeconds`, `-LogPath` и `-SkipVerification`.
 
 ## Пакетный запуск проверки WSUS
 

@@ -8,7 +8,8 @@
     Remove-AppOnRemotePC - удаляет приложение на удаленном компьютере
     Find-KB-onRemotePC - ищет установленный KB на удаленном компьютере
     Get-InstalledWindowsUpdate - получает названия пакетов обновлений, подходящих под заданные фильтры
-    Install-WindowsUpdateOnRemotePC - копирует локальный MSU-файл на удаленный компьютер и устанавливает его
+    Install-WindowsUpdateOnRemotePC - копирует локальный MSU-файл на удаленный компьютер и устанавливает его,
+        возвращая структурированный результат установки (Status, ExitCode, NeedsReboot, Verified)
     Install-WindowsUpdateFromRepositoryOnRemotePC - устанавливает MSU-файл из централизованного хранилища
     Install-MsiOnRemotePC - устанавливает MSI пакет на удаленном компьютере
     Start-WsusAgent - инициирует поиск обновлений через клиент Windows Update на удаленном компьютере
@@ -132,7 +133,7 @@ function Get-WinBuild
     )
     try {
         $response = Invoke-Command -ComputerName $ComputerName -ScriptBlock{
-            Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" | Select-Object ProductName,DisplayVersion,UBR
+            Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" | Select-Object ProductName,DisplayVersion,ReleaseId,UBR
         }
         return $response
     }
@@ -165,66 +166,391 @@ function Get-InstalledWindowsUpdate
     }
 }
 
-function Install-WindowsUpdateFileOnRemotePC {
+function New-UpdateInstallResult {
     param (
+        [Parameter(Mandatory)]
         [string]$ComputerName,
-        [string]$UpdatePath
+
+        [Parameter(Mandatory)]
+        [string]$UpdatePath,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('Installed', 'RebootRequired', 'AlreadyInstalled', 'NotApplicable', 'Cancelled', 'AccessDenied', 'Timeout', 'Failed')]
+        [string]$Status,
+
+        [long]$ExitCode = 0,
+
+        [string]$Message = '',
+
+        [Nullable[bool]]$Verified = $null,
+
+        [TimeSpan]$Duration = [TimeSpan]::Zero
     )
+
+    [pscustomobject][ordered]@{
+        ComputerName = $ComputerName
+        UpdatePath   = $UpdatePath
+        Status       = $Status
+        Success      = $Status -in @('Installed', 'RebootRequired', 'AlreadyInstalled')
+        ExitCode     = $ExitCode
+        NeedsReboot  = $Status -eq 'RebootRequired'
+        Verified     = $Verified
+        Duration     = $Duration
+        Message      = $Message
+    }
+}
+
+function New-UpdateInstallFailure {
+    param (
+        [Parameter(Mandatory)]
+        [string]$ComputerName,
+
+        [Parameter(Mandatory)]
+        [string]$UpdatePath,
+
+        [Parameter(Mandatory)]
+        [datetime]$Started,
+
+        [Parameter(Mandatory)]
+        [string]$Message
+    )
+
+    New-UpdateInstallResult -ComputerName $ComputerName -UpdatePath $UpdatePath `
+        -Status 'Failed' -Message $Message -Duration ((Get-Date) - $Started)
+}
+
+function ConvertTo-WusaUnsignedCode {
+    param (
+        [Parameter(Mandatory)]
+        [long]$ExitCode
+    )
+
+    # Process.ExitCode возвращает HRESULT как отрицательный Int32, поэтому
+    # 0x80240017 приходит в виде -2145124329.
+    if ($ExitCode -lt 0) {
+        return ($ExitCode + 4294967296)
+    }
+
+    return $ExitCode
+}
+
+function Get-WusaInstallStatus {
+    param (
+        [Parameter(Mandatory)]
+        [long]$ExitCode
+    )
+
+    $code = ConvertTo-WusaUnsignedCode -ExitCode $ExitCode
+
+    switch ($code) {
+        0 { return 'Installed' }              # ERROR_SUCCESS
+        3010 { return 'RebootRequired' }      # ERROR_SUCCESS_REBOOT_REQUIRED
+        2359302 { return 'AlreadyInstalled' } # 0x00240006 WU_S_ALREADY_INSTALLED
+        2149842967 { return 'NotApplicable' } # 0x80240017 WU_E_NOT_APPLICABLE
+        2149842955 { return 'Cancelled' }     # 0x8024000B WU_E_CALL_CANCELLED
+        2147942405 { return 'AccessDenied' }  # 0x80070005 E_ACCESSDENIED
+        5 { return 'AccessDenied' }           # ERROR_ACCESS_DENIED
+        default { return 'Failed' }
+    }
+}
+
+function Get-WusaInstallMessage {
+    param (
+        [Parameter(Mandatory)]
+        [string]$Status,
+
+        [Parameter(Mandatory)]
+        [long]$ExitCode
+    )
+
+    $hexCode = '0x{0:X8}' -f (ConvertTo-WusaUnsignedCode -ExitCode $ExitCode)
+
+    switch ($Status) {
+        'Installed' { return 'Обновление установлено.' }
+        'RebootRequired' { return 'Обновление установлено, требуется перезагрузка компьютера.' }
+        'AlreadyInstalled' { return 'Обновление уже установлено ранее, повторная установка не требуется.' }
+        'NotApplicable' { return "Обновление не применимо к целевой ОС, архитектуре или версии ($hexCode)." }
+        'Cancelled' { return "Установка отменена ($hexCode)." }
+        'AccessDenied' { return "Отказано в доступе ($hexCode): проверьте членство в локальных администраторах." }
+        default { return "wusa.exe завершился с кодом $ExitCode ($hexCode)." }
+    }
+}
+
+function Get-UpdateKbNumber {
+    param (
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    if ($Path -match '(?i)kb(\d{6,8})') {
+        return "KB$($Matches[1])"
+    }
+
+    return $null
+}
+
+function Open-RemoteSession {
+    param (
+        [Parameter(Mandatory)]
+        [string]$ComputerName
+    )
+
+    New-PSSession -ComputerName $ComputerName -ErrorAction Stop
+}
+
+function Close-RemoteSession {
+    param ($Session)
+
+    if ($Session) {
+        Remove-PSSession -Session $Session -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-RemoteTempPath {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        [string]$FileName
+    )
+
+    # Каталог Temp вычисляется на целевом компьютере: он может быть не на C:.
+    [string](Invoke-Command -Session $Session -ScriptBlock {
+            param ($Name)
+
+            Join-Path -Path (Join-Path -Path $env:SystemRoot -ChildPath 'Temp') -ChildPath $Name
+        } -ArgumentList $FileName -ErrorAction Stop)
+}
+
+function Copy-UpdateFileToRemotePC {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        [string]$SourcePath,
+
+        [Parameter(Mandatory)]
+        [string]$DestinationPath
+    )
+
+    # Передача по WinRM вместо административной шары C$: не нужен SMB.
+    Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -ToSession $Session -Force -ErrorAction Stop
+}
+
+function Remove-RemoteTempFile {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        [string]$RemotePath
+    )
+
+    Invoke-Command -Session $Session -ScriptBlock {
+        param ($Path)
+
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    } -ArgumentList $RemotePath -ErrorAction SilentlyContinue | Out-Null
+}
+
+function Invoke-RemoteWusaInstall {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        [string]$RemotePath,
+
+        [Parameter(Mandatory)]
+        [string]$Mode,
+
+        [Parameter(Mandatory)]
+        [int]$TimeoutSeconds
+    )
+
+    Invoke-Command -Session $Session -ScriptBlock {
+        param ($LocalUpdatePath, $InstallMode, $TimeoutMs)
+
+        $arguments = $InstallMode -split '\s+'
+        $arguments += "`"$LocalUpdatePath`""
+
+        $process = Start-Process -FilePath 'wusa.exe' -ArgumentList $arguments -PassThru -ErrorAction Stop
+        if (-not $process.WaitForExit($TimeoutMs)) {
+            try { $process.Kill() }
+            catch { Write-Verbose "Не удалось остановить wusa.exe: $($_.Exception.Message)" }
+            return [pscustomobject]@{ ExitCode = -1; TimedOut = $true }
+        }
+
+        return [pscustomobject]@{ ExitCode = [int]$process.ExitCode; TimedOut = $false }
+    } -ArgumentList $RemotePath, $Mode, ($TimeoutSeconds * 1000) -ErrorAction Stop
+}
+
+function Test-RemoteHotfixInstalled {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        [string]$Kb
+    )
+
+    [bool](Invoke-Command -Session $Session -ScriptBlock {
+            param ($HotfixId)
+
+            $null -ne (Get-HotFix -Id $HotfixId -ErrorAction SilentlyContinue)
+        } -ArgumentList $Kb -ErrorAction Stop)
+}
+
+function Install-WindowsUpdateFileOnRemotePC {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [string]$ComputerName,
+
+        [Parameter(Mandatory)]
+        [string]$UpdatePath,
+
+        [string]$InstallMode = '/quiet /norestart',
+
+        [ValidateRange(1, 86400)]
+        [int]$TimeoutSeconds = 1800,
+
+        [switch]$SkipVerification
+    )
+
+    $started = Get-Date
+
+    if ([System.IO.Path]::GetExtension($UpdatePath) -ne '.msu') {
+        return New-UpdateInstallFailure -ComputerName $ComputerName -UpdatePath $UpdatePath -Started $started `
+            -Message "Ожидается автономный файл обновления с расширением .msu: $UpdatePath (для .cab используйте DISM)."
+    }
+    if (-not (Test-Path -LiteralPath $UpdatePath -PathType Leaf)) {
+        return New-UpdateInstallFailure -ComputerName $ComputerName -UpdatePath $UpdatePath -Started $started `
+            -Message "Файл обновления не найден или недоступен: $UpdatePath"
+    }
+    if ([string]::IsNullOrWhiteSpace($InstallMode) -or $InstallMode.Trim() -notmatch '^[/-]') {
+        return New-UpdateInstallFailure -ComputerName $ComputerName -UpdatePath $UpdatePath -Started $started `
+            -Message "InstallMode должен начинаться с '/' или '-', например '/quiet /norestart'."
+    }
+
+    $mode = $InstallMode.Trim()
+    # Имя файла без пути: split по обоим разделителям, чтобы не зависеть от платформы.
+    $leafName = ($UpdatePath -split '[\\/]')[-1]
+    $updateFileName = '{0}_{1}.msu' -f [guid]::NewGuid().ToString('N'), [System.IO.Path]::GetFileNameWithoutExtension($leafName)
+    $session = $null
+    $remotePath = $null
+    $result = $null
+
+    Write-Verbose "Копирование $UpdatePath на $ComputerName через сессию PowerShell Remoting."
+
     try {
-        if ([System.IO.Path]::GetExtension($UpdatePath) -ne '.msu') {
-            throw "Ожидается автономный файл обновления с расширением .msu: $UpdatePath"
+        $session = Open-RemoteSession -ComputerName $ComputerName
+        $remotePath = Get-RemoteTempPath -Session $session -FileName $updateFileName
+        Copy-UpdateFileToRemotePC -Session $session -SourcePath $UpdatePath -DestinationPath $remotePath
+
+        $install = Invoke-RemoteWusaInstall -Session $session -RemotePath $remotePath -Mode $mode -TimeoutSeconds $TimeoutSeconds
+
+        if ($install.TimedOut) {
+            $result = New-UpdateInstallResult -ComputerName $ComputerName -UpdatePath $UpdatePath `
+                -Status 'Timeout' -ExitCode -1 -Duration ((Get-Date) - $started) `
+                -Message ("Превышен таймаут {0} с: wusa.exe остановлен. Проверьте состояние установки на компьютере вручную." -f $TimeoutSeconds)
         }
-        if (-not (Test-Path -LiteralPath $UpdatePath -PathType Leaf)) {
-            throw "Файл обновления не найден или недоступен: $UpdatePath"
-        }
+        else {
+            $exitCode = [int]$install.ExitCode
+            $status = Get-WusaInstallStatus -ExitCode $exitCode
+            $result = New-UpdateInstallResult -ComputerName $ComputerName -UpdatePath $UpdatePath `
+                -Status $status -ExitCode $exitCode -Duration ((Get-Date) - $started) `
+                -Message (Get-WusaInstallMessage -Status $status -ExitCode $exitCode)
 
-        $updateFileName = '{0}_{1}.msu' -f [guid]::NewGuid().ToString('N'), [System.IO.Path]::GetFileNameWithoutExtension($UpdatePath)
-        $remoteSharePath = "\\$ComputerName\C$\Windows\Temp\$updateFileName"
-        $remoteLocalPath = "C:\Windows\Temp\$updateFileName"
-        Copy-Item -LiteralPath $UpdatePath -Destination $remoteSharePath -Force -ErrorAction Stop
-
-        Invoke-Command -ComputerName $ComputerName -ArgumentList $remoteLocalPath -ScriptBlock {
-            param ($LocalUpdatePath)
-
-            try {
-                $installer = Start-Process -FilePath 'wusa.exe' `
-                    -ArgumentList "/quiet /norestart `"$LocalUpdatePath`"" `
-                    -Wait -PassThru -ErrorAction Stop
-
-                if ($installer.ExitCode -notin @(0, 3010, 2359302)) {
-                    throw "Windows Update Standalone Installer завершился с кодом $($installer.ExitCode)"
+            $kb = Get-UpdateKbNumber -Path $UpdatePath
+            if (-not $SkipVerification -and $kb -and $status -in @('Installed', 'RebootRequired')) {
+                $verified = $null
+                try {
+                    $verified = Test-RemoteHotfixInstalled -Session $session -Kb $kb
                 }
-                if ($installer.ExitCode -eq 3010) {
-                    Write-Warning 'Обновление установлено; для завершения установки требуется перезагрузка компьютера.'
+                catch {
+                    Write-Verbose "Не удалось проверить установку $kb на $ComputerName : $($_.Exception.Message)"
+                }
+
+                $result.Verified = $verified
+                if ($verified -eq $false) {
+                    $result.Message = "$($result.Message) $kb не найден в Get-HotFix: возможен pending reboot или обновление не отражается в Win32_QuickFixEngineering."
                 }
             }
-            finally {
-                Remove-Item -LiteralPath $LocalUpdatePath -Force -ErrorAction Stop
-            }
-        } -ErrorAction Stop
-
-        return $true
+        }
     }
     catch {
-        Write-Warning "Ошибка при установке обновления на компьютере $ComputerName из файла $UpdatePath : $_"
-        return $false
+        $result = New-UpdateInstallFailure -ComputerName $ComputerName -UpdatePath $UpdatePath -Started $started `
+            -Message $_.Exception.Message
     }
+    finally {
+        if ($session) {
+            if ($remotePath) {
+                try {
+                    Remove-RemoteTempFile -Session $session -RemotePath $remotePath
+                }
+                catch {
+                    Write-Verbose "Не удалось удалить временный файл на $ComputerName : $($_.Exception.Message)"
+                }
+            }
+            try {
+                Close-RemoteSession -Session $session
+            }
+            catch {
+                Write-Verbose "Не удалось закрыть сессию с $ComputerName : $($_.Exception.Message)"
+            }
+        }
+    }
+
+    if (-not $result.Success) {
+        Write-Warning "Ошибка при установке обновления на компьютере $ComputerName из файла $UpdatePath : $($result.Message)"
+    }
+
+    return $result
 }
 
 function Install-WindowsUpdateOnRemotePC {
+    [CmdletBinding()]
     param (
+        [Parameter(Mandatory)]
         [string]$ComputerName,
-        [string]$UpdatePath
+
+        [Parameter(Mandatory)]
+        [string]$UpdatePath,
+
+        [string]$InstallMode = '/quiet /norestart',
+
+        [ValidateRange(1, 86400)]
+        [int]$TimeoutSeconds = 1800,
+
+        [switch]$SkipVerification
     )
-    Install-WindowsUpdateFileOnRemotePC -ComputerName $ComputerName -UpdatePath $UpdatePath
+
+    Install-WindowsUpdateFileOnRemotePC -ComputerName $ComputerName -UpdatePath $UpdatePath `
+        -InstallMode $InstallMode -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
 }
 
 function Install-WindowsUpdateFromRepositoryOnRemotePC {
+    [CmdletBinding()]
     param (
+        [Parameter(Mandatory)]
         [string]$ComputerName,
-        [string]$RepositoryPath
+
+        [Parameter(Mandatory)]
+        [string]$RepositoryPath,
+
+        [string]$InstallMode = '/quiet /norestart',
+
+        [ValidateRange(1, 86400)]
+        [int]$TimeoutSeconds = 1800,
+
+        [switch]$SkipVerification
     )
-    Install-WindowsUpdateFileOnRemotePC -ComputerName $ComputerName -UpdatePath $RepositoryPath
+
+    Install-WindowsUpdateFileOnRemotePC -ComputerName $ComputerName -UpdatePath $RepositoryPath `
+        -InstallMode $InstallMode -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
 }
 
 function Start-WsusAgent {
@@ -252,28 +578,60 @@ function Start-WsusAgent {
     }
 }
 
-function Install-MsiOnRemotePC
-{
-    param(
+function Install-MsiOnRemotePC {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
         [string]$ComputerName,
-        [string]$Msi,
-        [string]$MsiArgs
+
+        [Parameter(Mandatory)]
+        [string]$MsiPath,
+
+        [string]$MsiArgs = '',
+
+        [ValidateRange(1, 86400)]
+        [int]$TimeoutSeconds = 1800
     )
-    Invoke-Command -ComputerName $ComputerName -ScriptBlock {
-        $pathToMsi = "c:\Temp\$using:Msi"
-        if (-not (Test-Path -LiteralPath $pathToMsi)) {
-            throw "MSI package not found on remote computer: $pathToMsi"
+
+    try {
+        if (-not (Test-Connection -ComputerName $ComputerName -Count 1 -Quiet)) {
+            Write-Warning "Компьютер $ComputerName недоступен"
+            return $false
         }
-        else{
-            $arguments = "/i `"$pathToMsi`" $using:MsiArgs"
-            $process = Start-Process -FilePath "msiexec.exe" -ArgumentList $arguments -Wait -PassThru
-            if ($process.ExitCode -ne 0) {
-                throw "MSI installation failed with exit code: $($process.ExitCode)"
+
+        Invoke-Command -ComputerName $ComputerName -ArgumentList $MsiPath, $MsiArgs, $TimeoutSeconds -ScriptBlock {
+            param ($PathToMsi, $Arguments, $Timeout)
+
+            if (-not (Test-Path -LiteralPath $PathToMsi -PathType Leaf)) {
+                throw "MSI-пакет не найден на компьютере: $PathToMsi"
             }
-            else {
-                Write-Host "MSI package installed successfully on $using:ComputerName"
+
+            $msiexecArguments = @('/i', "`"$PathToMsi`"")
+            if (-not [string]::IsNullOrWhiteSpace($Arguments)) {
+                $msiexecArguments += $Arguments
             }
-        }    
+
+            $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiexecArguments -PassThru -ErrorAction Stop
+            if (-not $process.WaitForExit($Timeout * 1000)) {
+                try { $process.Kill() }
+                catch { Write-Verbose "Не удалось остановить msiexec.exe: $($_.Exception.Message)" }
+                throw "Установка MSI превысила таймаут $Timeout секунд"
+            }
+
+            # 3010 и 1641 - установка успешна, нужна перезагрузка
+            if ($process.ExitCode -in @(3010, 1641)) {
+                Write-Warning 'MSI установлен; для завершения установки требуется перезагрузка компьютера.'
+            }
+            elseif ($process.ExitCode -ne 0) {
+                throw "msiexec.exe завершился с кодом $($process.ExitCode)"
+            }
+        } -ErrorAction Stop
+
+        return $true
+    }
+    catch {
+        Write-Warning "Ошибка при установке MSI на компьютере $ComputerName из файла $MsiPath : $($_.Exception.Message)"
+        return $false
     }
 }
 
@@ -702,8 +1060,14 @@ function $functionName {
 
     try {
         `$result = & (`$script:RemoteMgmtImplementations['$functionName']) @PSBoundParameters
-        if (`$result -is [bool] -and -not `$result) {
-            Write-RemoteMgmtLog -OperationId `$operationId -FunctionName '$functionName' -ComputerName `$ComputerName -Target `$target -Parameters `$loggedParameters -Status 'Failed' -Message 'Operation returned false; check the warning output for details.'
+        `$failed = (`$result -is [bool] -and -not `$result) -or
+            (`$null -ne `$result -and `$result.PSObject.Properties['Success'] -and -not `$result.Success)
+        if (`$failed) {
+            `$failureMessage = 'Operation returned false; check the warning output for details.'
+            if (`$result -isnot [bool]) {
+                `$failureMessage = 'Operation failed: ' + `$result.Status + '. ' + `$result.Message
+            }
+            Write-RemoteMgmtLog -OperationId `$operationId -FunctionName '$functionName' -ComputerName `$ComputerName -Target `$target -Parameters `$loggedParameters -Status 'Failed' -Message `$failureMessage
         }
         else {
             Write-RemoteMgmtLog -OperationId `$operationId -FunctionName '$functionName' -ComputerName `$ComputerName -Target `$target -Parameters `$loggedParameters -Status 'Succeeded' -Message 'Operation completed.'
@@ -719,4 +1083,4 @@ function $functionName {
     Invoke-Expression $wrapperDefinition
 }
 
-Export-ModuleMember -Function Copy-ToRemotePC, Get-LocalAdmin, Get-LocalFile, Start-RemoteProgram, Get-WinBuild, Get-InstalledWindowsUpdate, Install-WindowsUpdateOnRemotePC, Install-WindowsUpdateFromRepositoryOnRemotePC, Start-WsusAgent, Install-MsiOnRemotePC, Find-KB-onRemotePC, Remove-AppOnRemotePC, Get-AppFromRemotePC, Disable-ServiceOnRemotePC, Start-ServiceOnRemotePC, Enable-ServiceOnRemotePC, Set-ServiceStartupTypeOnRemotePC, Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC, Find-PCbyUser, Find-PCbyUserInDescription, Repair-Winrm, Disable-WindowsFirewallOnRemotePC, Enable-WindowsFirewallOnRemotePC, Enable-RemoteRegistryOnRemotePC, Disable-RemoteRegistryOnRemotePC
+Export-ModuleMember -Function $publicFunctions

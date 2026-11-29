@@ -100,9 +100,10 @@ function Deploy-MsiToRemoteComputer {
 
     try {
         $MsiName = Split-Path -Leaf $MsiPath
+        $RemoteMsiPath = "C:\Temp\$MsiName"
         $DestinationPath = "\\$ComputerName\C$\Temp\$MsiName"
         Copy-Item -Path $MsiPath -Destination $DestinationPath -Force -ErrorAction Stop
-        $installResult = Install-MsiOnRemotePC -ComputerName $ComputerName -Msi $MsiName -MsiArgs '/quiet'
+        $installResult = Install-MsiOnRemotePC -ComputerName $ComputerName -MsiPath $RemoteMsiPath -MsiArgs '/quiet'
         if ($installResult -eq $false) {
             throw "Установка MSI на компьютере $ComputerName не была выполнена."
         }
