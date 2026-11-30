@@ -25,8 +25,6 @@
     Set-ServiceStartupTypeOnRemotePC - изменяет тип запуска службы на удаленном компьютере
     Get-ServiceStartupTypeOnRemotePC - получает тип запуска службы на удаленном компьютере
     Get-ServiceStatusOnRemotePC - получает статус службы на удаленном компьютере
-    Find-PCbyUser - ищет компьютер по атрибуту LastLogonUser в Active Directory
-    Find-PCbyUserInDescription - ищет компьютер по имени пользователя в поле Description объекта Active Directory
     Fix-Winrm - исправляет ошибки в работе WinRM на удаленном компьютере
     Disable-WindowsFirewallOnRemotePC - отключает брандмауэр Windows на удаленном компьютере
     Enable-WindowsFirewallOnRemotePC - включает брандмауэр Windows на удаленном компьютере
@@ -43,7 +41,7 @@
     Install-WindowsUpdateOnRemotePC, Install-WindowsUpdateFromRepositoryOnRemotePC, Install-MsiOnRemotePC,
     Find-KB-onRemotePC, Remove-AppOnRemotePC, Get-AppFromRemotePC, Start-WsusAgent, Disable-ServiceOnRemotePC,
     Start-ServiceOnRemotePC, Enable-ServiceOnRemotePC, Set-ServiceStartupTypeOnRemotePC,
-    Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC, Find-PCbyUser, Find-PCbyUserInDescription
+    Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC
 #>
 
 . (Join-Path $PSScriptRoot 'RemoteMgmt.ScriptHelpers.ps1')
@@ -918,36 +916,6 @@ function Set-ServiceStartupTypeOnRemotePC {
     }
 }
 
-function Find-PCbyUser {
-    param (
-        [string]$Username
-    )
-    try {
-        $computer = Get-ADComputer -Filter {LastLogonUser -eq $Username} -Properties LastLogonUser | Select-Object -ExpandProperty Name
-        return $computer
-    }
-    catch {
-        Write-Warning "Ошибка при поиске компьютера для пользователя $Username : $_"
-        return $false
-    }
-}
-
-function Find-PCbyUserInDescription {
-    param (
-        [string]$Username
-    )
-    try {
-        $descriptionFilter = "*$Username*"
-        $computer = Get-ADComputer -Filter { Description -like $descriptionFilter } -Properties Description |
-            Select-Object -ExpandProperty Name
-        return $computer
-    }
-    catch {
-        Write-Warning "Ошибка при поиске компьютера для пользователя $Username : $_"
-        return $false
-    }
-}
-
 $script:RemoteMgmtLogLock = New-Object object
 
 function Write-RemoteMgmtLog {
@@ -1091,16 +1059,6 @@ function Disable-RemoteRegistryOnRemotePC {
     }
 }
 
-if (-not (Get-Command -Name Get-ADComputer -ErrorAction SilentlyContinue)) {
-    function Get-ADComputer {
-        param(
-            [string[]]$Filter,
-            [string[]]$Properties
-        )
-        throw 'Get-ADComputer is unavailable. Install and import the ActiveDirectory module.'
-    }
-}
-
 $publicFunctions = @(
     'Copy-ToRemotePC'
     'Get-LocalAdmin'
@@ -1121,8 +1079,6 @@ $publicFunctions = @(
     'Set-ServiceStartupTypeOnRemotePC'
     'Get-ServiceStartupTypeOnRemotePC'
     'Get-ServiceStatusOnRemotePC'
-    'Find-PCbyUser'
-    'Find-PCbyUserInDescription'
     'Repair-Winrm'
     'Enable-RemoteRegistryOnRemotePC'
     'Disable-RemoteRegistryOnRemotePC'

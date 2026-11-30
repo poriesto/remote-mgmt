@@ -17,7 +17,7 @@
 - копирование файлов на удалённый компьютер;
 - просмотр локальных администраторов и сведений о версии указанного файла;
 - запуск программ на удалённой машине;
-- поиск компьютера по имени пользователя через атрибут `LastLogonUser` или поле `Description` объекта компьютера;
+- вспомогательные функции поиска компьютера по `LastLogonUser` или `Description` (отдельный файл, не часть модуля);
 - инициирование поиска обновлений через клиент Windows Update на удалённом компьютере.
 - настройка WinRM и удалённого реестра;
 - включение и отключение брандмауэра Windows на удалённых компьютерах.
@@ -43,8 +43,6 @@
 - `Set-ServiceStartupTypeOnRemotePC`
 - `Get-ServiceStartupTypeOnRemotePC`
 - `Get-ServiceStatusOnRemotePC`
-- `Find-PCbyUser`
-- `Find-PCbyUserInDescription`
 - `Repair-Winrm`
 - `Disable-WindowsFirewallOnRemotePC`
 - `Enable-WindowsFirewallOnRemotePC`
@@ -60,10 +58,13 @@
 - модуль Active Directory, если используются функции поиска компьютеров или сценарий пакетного запуска проверки WSUS;
 - административные права на целевых компьютерах для операций настройки системы и управления службами.
 
-Модуль и вспомогательный сценарий рассчитаны на выполнение с Windows-компьютера в доменной среде. Для функций поиска в Active Directory предварительно импортируйте модуль:
+Модуль и вспомогательный сценарий рассчитаны на выполнение с Windows-компьютера в доменной среде. Для вспомогательных функций поиска компьютеров импортируйте Active Directory и dot-source helper:
 
 ```powershell
 Import-Module ActiveDirectory
+. ./Find-PCbyUser.Helpers.ps1
+Find-PCbyUser -Username "ivanov"
+Find-PCbyUserInDescription -Username "ivanov"
 ```
 
 ## Пример использования
@@ -82,8 +83,6 @@ $result.Success    # $true для Installed, RebootRequired и AlreadyInstalled
 $result.ExitCode   # код возврата DISM (или expand.exe при ошибке распаковки MSU)
 $result.Verified   # $true/$false/$null — найден ли KB через Get-HotFix
 Install-WindowsUpdateFromRepositoryOnRemotePC -ComputerName PC01 -RepositoryPath "\\fileserver\Updates\windows-update.msu"
-Find-PCbyUser -Username "ivanov" # ищет по атрибуту LastLogonUser
-Find-PCbyUserInDescription -Username "ivanov" # ищет "ivanov" в поле Description компьютера в Active Directory
 Install-MsiOnRemotePC -ComputerName PC01 -MsiPath "C:\Packages\app.msi" -MsiArgs "/quiet"
 Repair-Winrm -ComputerName PC01
 Disable-WindowsFirewallOnRemotePC -ComputerName PC01

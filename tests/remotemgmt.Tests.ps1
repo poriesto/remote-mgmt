@@ -27,8 +27,6 @@ Describe 'remotemgmt module exports' {
             'Set-ServiceStartupTypeOnRemotePC'
             'Get-ServiceStartupTypeOnRemotePC'
             'Get-ServiceStatusOnRemotePC'
-            'Find-PCbyUser'
-            'Find-PCbyUserInDescription'
             'Repair-Winrm'
             'Disable-WindowsFirewallOnRemotePC'
             'Enable-WindowsFirewallOnRemotePC'
@@ -41,6 +39,8 @@ Describe 'remotemgmt module exports' {
         foreach ($functionName in $expectedFunctions) {
             $actualFunctions | Should -Contain $functionName
         }
+        $actualFunctions | Should -Not -Contain 'Find-PCbyUser'
+        $actualFunctions | Should -Not -Contain 'Find-PCbyUserInDescription'
     }
 }
 
@@ -708,44 +708,7 @@ Describe 'Get-AppFromRemotePC' {
     }
 }
 
-Describe 'Find-PCbyUser' {
-    It 'returns the computer matching the LastLogonUser attribute' {
-        Mock -ModuleName remotemgmt Get-ADComputer {
-            [pscustomobject]@{ Name = 'pc01'; LastLogonUser = 'ivanov' }
-        }
-
-        $result = Find-PCbyUser -Username 'ivanov'
-
-        $result | Should -Be 'pc01'
-        Should -Invoke -CommandName Get-ADComputer -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
-            $Properties -contains 'LastLogonUser'
-        }
-    }
-
-    It 'returns false when the Active Directory search fails' {
-        Mock -ModuleName remotemgmt Get-ADComputer { throw 'Active Directory unavailable' }
-
-        $result = Find-PCbyUser -Username 'ivanov'
-
-        $result | Should -Be $false
-    }
-}
-
-Describe 'Find-PCbyUserInDescription' {
-    It 'returns computer names whose description contains the username' {
-        Mock -ModuleName remotemgmt Get-ADComputer {
-            [pscustomobject]@{ Name = 'pc01'; Description = 'Last logged-on user: ivanov' }
-            [pscustomobject]@{ Name = 'pc02'; Description = 'ivanov - office workstation' }
-        }
-
-        $result = @(Find-PCbyUserInDescription -Username 'ivanov')
-
-        $result | Should -Be @('pc01', 'pc02')
-        Should -Invoke -CommandName Get-ADComputer -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
-            $Properties -contains 'Description'
-        }
-    }
-
+Describe 'Network and service configuration' {
     Describe 'Repair-Winrm' {
         It 'repairs WinRM on the remote computer' {
             Mock -ModuleName remotemgmt Invoke-Command {}
@@ -845,13 +808,5 @@ Describe 'Find-PCbyUserInDescription' {
 
             $result | Should -Be $false
         }
-    }
-
-    It 'returns false when the Active Directory search fails' {
-        Mock -ModuleName remotemgmt Get-ADComputer { throw 'Active Directory unavailable' }
-
-        $result = Find-PCbyUserInDescription -Username 'ivanov'
-
-        $result | Should -Be $false
     }
 }
