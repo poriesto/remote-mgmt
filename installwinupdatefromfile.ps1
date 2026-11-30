@@ -67,6 +67,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'remotemgmt.psm1') -Force
+. (Join-Path $PSScriptRoot 'RemoteMgmt.ScriptHelpers.ps1')
 
 if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
     $env:REMOTEMGMT_LOG_PATH = $LogPath
@@ -206,19 +207,6 @@ function New-ReportRow {
         WarningResult = $WarningResult
         PackageKb = $PackageKb
     }
-}
-
-function Get-UpdateKbNumber {
-    param (
-        [Parameter(Mandatory)]
-        [string]$UpdatePath
-    )
-
-    $fileName = ($UpdatePath -split '[\\/]')[-1]
-    if ($fileName -match '(?i)\b(KB[0-9]+)\b') {
-        return $Matches[1].ToUpperInvariant()
-    }
-    return $null
 }
 
 function Test-RemoteServicingInstallEvent {
@@ -552,7 +540,7 @@ foreach ($computer in $computers) {
         continue
     }
 
-    $kb = Get-UpdateKbNumber -UpdatePath $selectedUpdatePath
+    $kb = Get-UpdateKbNumber -Path $selectedUpdatePath
     $serviceLogVerified = $false
     if ($kb -and $result.Success) {
         $serviceStatus = Wait-RemoteServicingInstallEvent `

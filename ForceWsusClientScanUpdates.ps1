@@ -17,29 +17,14 @@ param (
 
 import-Module ActiveDirectory
 import-Module remotemgmt
+. (Join-Path $PSScriptRoot 'RemoteMgmt.ScriptHelpers.ps1')
 
 $script:WsusOperationId = [Guid]::NewGuid().ToString()
-$script:WsusLogLock = New-Object object
 $script:WsusSuccessCount = 0
 $script:WsusFailureCount = 0
 
 if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
     $env:REMOTEMGMT_LOG_PATH = $LogPath
-}
-
-function Get-WsusLogPath {
-    $logPath = $env:REMOTEMGMT_LOG_PATH
-    if ([string]::IsNullOrWhiteSpace($logPath)) {
-        $logRoot = $env:ProgramData
-        if ([string]::IsNullOrWhiteSpace($logRoot)) {
-            $logRoot = [Environment]::GetFolderPath('LocalApplicationData')
-        }
-        if ([string]::IsNullOrWhiteSpace($logRoot)) {
-            $logRoot = $HOME
-        }
-        $logPath = Join-Path (Join-Path $logRoot 'RemoteMgmt') 'remote-mgmt.jsonl'
-    }
-    return [System.IO.Path]::GetFullPath($logPath)
 }
 
 function Write-WsusResultLog {
@@ -50,40 +35,12 @@ function Write-WsusResultLog {
         [string]$Message
     )
 
-    try {
-        $logPath = Get-WsusLogPath
-        $logDirectory = [System.IO.Path]::GetDirectoryName($logPath)
-        if (-not [string]::IsNullOrWhiteSpace($logDirectory)) {
-            [System.IO.Directory]::CreateDirectory($logDirectory) | Out-Null
-        }
-
-        $entry = [ordered]@{
-            TimestampUtc = [DateTime]::UtcNow.ToString('o')
-            OperationId  = $script:WsusOperationId
-            Function     = 'ForceWsusClientScanUpdates'
-            ComputerName = $ComputerName
-            Target       = $ComputerName
-            Parameters   = @{}
-            Status       = $Status
-            Message      = $Message
-        }
-        $line = ($entry | ConvertTo-Json -Compress) + [Environment]::NewLine
-
-        [System.Threading.Monitor]::Enter($script:WsusLogLock)
-        try {
-            [System.IO.File]::AppendAllText(
-                $logPath,
-                $line,
-                ([System.Text.UTF8Encoding]::new($false))
-            )
-        }
-        finally {
-            [System.Threading.Monitor]::Exit($script:WsusLogLock)
-        }
-    }
-    catch {
-        Write-Warning "Не удалось записать журнал запуска проверки обновлений WSUS: $_"
-    }
+    Write-RemoteMgmtScriptLog `
+        -OperationId $script:WsusOperationId `
+        -FunctionName 'ForceWsusClientScanUpdates' `
+        -ComputerName $ComputerName `
+        -Status $Status `
+        -Message $Message
 }
 
 function Invoke-WsusComputer {
@@ -126,7 +83,7 @@ function Invoke-WsusComputer {
     return $false
 }
 
-Write-Host "Журнал результатов: $(Get-WsusLogPath)" -ForegroundColor Yellow
+Write-Host "Журнал результатов: $(Get-RemoteMgmtLogPath)" -ForegroundColor Yellow
 Write-Host "Force Wsus Client Scan Updates" -ForegroundColor Green
 Write-Host "Выберите метод заполнения списка компьютеров для обработки:" -ForegroundColor Yellow
 Write-Host "1. Ввести список компьютеров из файла" -ForegroundColor Cyan
@@ -142,18 +99,18 @@ switch ($choice) {
         $pcList = $pcList | Where-Object { $_ -ne "" }  # Убираем пустые строки
         $pcList = $pcList | ForEach-Object { $_.Trim() }  # Убираем пробелы в начале и конце строк
         $pcList = $pcList | Sort-Object -Unique  # Убираем дубликаты
-        $pcList | ForEach-Object { Process-WsusComputer -ComputerName $_ }
+        $pcList | ForEach-Object { Invoke-WsusComputer -ComputerName $_ }
     }
     2{
         Write-Host "Вы выбрали метод 2: Получить список компьютеров из Active Directory по определенной группе." -ForegroundColor Green
         $groupName = Read-Host "Введите имя группы в Active Directory"
         $pcList = Get-ADComputer -Filter {OperatingSystem -like "*Windows*"} -SearchBase "CN=$groupName,OU=Groups,DC=yourdomain,DC=com" | Select-Object -ExpandProperty Name
-        $pcList | ForEach-Object { Process-WsusComputer -ComputerName $_ }
+        $pcList | ForEach-Object { Invoke-WsusComputer -ComputerName $_ }
     }
     3{
         Write-Host "Вы выбрали метод 3: Получить полный список компьютеров из Active Directory." -ForegroundColor Green
         $pcList = Get-ADComputer -Filter {OperatingSystem -like "*Windows*"} | Select-Object -ExpandProperty Name
-        $pcList | ForEach-Object { Process-WsusComputer -ComputerName $_ }
+        $pcList | ForEach-Object { Invoke-WsusComputer -ComputerName $_ }
     }
     Default {}
 }

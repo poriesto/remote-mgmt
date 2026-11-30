@@ -17,29 +17,14 @@ param (
 
 Import-Module ActiveDirectory
 Import-Module remotemgmt
+. (Join-Path $PSScriptRoot 'RemoteMgmt.ScriptHelpers.ps1')
 
 $script:MsiOperationId = [Guid]::NewGuid().ToString()
-$script:MsiLogLock = New-Object object
 $script:MsiSuccessCount = 0
 $script:MsiFailureCount = 0
 
 if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
     $env:REMOTEMGMT_LOG_PATH = $LogPath
-}
-
-function Get-MsiLogPath {
-    $logPath = $env:REMOTEMGMT_LOG_PATH
-    if ([string]::IsNullOrWhiteSpace($logPath)) {
-        $logRoot = $env:ProgramData
-        if ([string]::IsNullOrWhiteSpace($logRoot)) {
-            $logRoot = [Environment]::GetFolderPath('LocalApplicationData')
-        }
-        if ([string]::IsNullOrWhiteSpace($logRoot)) {
-            $logRoot = $HOME
-        }
-        $logPath = Join-Path (Join-Path $logRoot 'RemoteMgmt') 'remote-mgmt.jsonl'
-    }
-    return [System.IO.Path]::GetFullPath($logPath)
 }
 
 function Write-MsiResultLog {
@@ -51,42 +36,13 @@ function Write-MsiResultLog {
         [string]$MsiPath
     )
 
-    try {
-        $logPath = Get-MsiLogPath
-        $logDirectory = [System.IO.Path]::GetDirectoryName($logPath)
-        if (-not [string]::IsNullOrWhiteSpace($logDirectory)) {
-            [System.IO.Directory]::CreateDirectory($logDirectory) | Out-Null
-        }
-
-        $entry = [ordered]@{
-            TimestampUtc = [DateTime]::UtcNow.ToString('o')
-            OperationId  = $script:MsiOperationId
-            Function     = 'Deploy-MsiToRemoteComputer'
-            ComputerName = $ComputerName
-            Target       = $ComputerName
-            Parameters   = @{
-                MsiPath = $MsiPath
-            }
-            Status       = $Status
-            Message      = $Message
-        }
-        $line = ($entry | ConvertTo-Json -Compress) + [Environment]::NewLine
-
-        [System.Threading.Monitor]::Enter($script:MsiLogLock)
-        try {
-            [System.IO.File]::AppendAllText(
-                $logPath,
-                $line,
-                ([System.Text.UTF8Encoding]::new($false))
-            )
-        }
-        finally {
-            [System.Threading.Monitor]::Exit($script:MsiLogLock)
-        }
-    }
-    catch {
-        Write-Warning "Не удалось записать журнал развёртывания MSI: $_"
-    }
+    Write-RemoteMgmtScriptLog `
+        -OperationId $script:MsiOperationId `
+        -FunctionName 'Deploy-MsiToRemoteComputer' `
+        -ComputerName $ComputerName `
+        -Status $Status `
+        -Message $Message `
+        -Parameters ([ordered]@{ MsiPath = $MsiPath })
 }
 
 function Deploy-MsiToRemoteComputer {
@@ -123,7 +79,7 @@ function Deploy-MsiToRemoteComputer {
     }
 }
 
-Write-Host "Журнал результатов: $(Get-MsiLogPath)" -ForegroundColor Yellow
+Write-Host "Журнал результатов: $(Get-RemoteMgmtLogPath)" -ForegroundColor Yellow
 Write-Host "Starting MSI deployment on remote computers..."
 Write-Host "This script will deploy an MSI package to remote computers using PowerShell remoting and Active Directory."
 Write-Host "Please ensure that you have administrative privileges on the remote computers and that PowerShell remoting is enabled."

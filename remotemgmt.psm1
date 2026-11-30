@@ -46,6 +46,8 @@
     Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC, Find-PCbyUser, Find-PCbyUserInDescription
 #>
 
+. (Join-Path $PSScriptRoot 'RemoteMgmt.ScriptHelpers.ps1')
+
 function Copy-ToRemotePC {
     param (
         [string]$ComputerName,
@@ -275,19 +277,6 @@ function Get-WindowsUpdateInstallMessage {
         'AccessDenied' { return "Отказано в доступе ($hexCode): $Installer запущен от имени учетной записи WinRM. Проверьте ее членство в локальной группе Administrators и ограничения WinRM/JEA." }
         default { return "$Installer завершился с кодом $ExitCode ($hexCode)." }
     }
-}
-
-function Get-UpdateKbNumber {
-    param (
-        [Parameter(Mandatory)]
-        [string]$Path
-    )
-
-    if ($Path -match '(?i)kb(\d{6,8})') {
-        return "KB$($Matches[1])"
-    }
-
-    return $null
 }
 
 function Open-RemoteSession {
