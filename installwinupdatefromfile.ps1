@@ -26,6 +26,9 @@
 .PARAMETER TimeoutSeconds
     Предельное время распаковки MSU или установки каждого CAB, секунд. По умолчанию 1800.
 
+.PARAMETER ThrottleLimit
+    Максимальное количество компьютеров, обрабатываемых одновременно. По умолчанию 5.
+
 .PARAMETER LogPath
     Путь к JSONL-журналу модуля remote-mgmt.
 
@@ -55,6 +58,9 @@ param (
 
     [ValidateRange(1, 86400)]
     [int]$TimeoutSeconds = 1800,
+
+    [ValidateRange(1, 64)]
+    [int]$ThrottleLimit = 5,
 
     [string]$LogPath,
 
@@ -238,23 +244,23 @@ function Test-RemoteServicingInstallEvent {
                 continue
             }
 
-            foreach ($event in @($events)) {
-                $xml = $event.ToXml()
-                $isServicing = ($event.ProviderName -match '(?i)servicing') -or
+            foreach ($winEvent in @($events)) {
+                $xml = $winEvent.ToXml()
+                $isServicing = ($winEvent.ProviderName -match '(?i)servicing') -or
                     ($xml -match '(?i)(Microsoft-Windows-)?Servicing')
-                $isSystem = ($event.UserId -and $event.UserId.Translate([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-18') -or
+                $isSystem = ($winEvent.UserId -and $winEvent.UserId.Translate([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-18') -or
                     ($xml -match '(?i)S-1-5-18')
                 $isDism = ($xml -match '(?i)DISM Package Manager Provider') -or
-                    ($event.Message -match '(?i)DISM Package Manager Provider')
+                    ($winEvent.Message -match '(?i)DISM Package Manager Provider')
                 $hasPackage = ($xml -match [regex]::Escape($PackageKb)) -or
-                    ($event.Message -match [regex]::Escape($PackageKb))
+                    ($winEvent.Message -match [regex]::Escape($PackageKb))
 
                 if ($isServicing -and $isSystem -and $isDism -and $hasPackage) {
                     return [pscustomobject]@{
                         Found = $true
-                        TimeCreated = $event.TimeCreated
-                        ProviderName = $event.ProviderName
-                        Message = $event.Message
+                        TimeCreated = $winEvent.TimeCreated
+                        ProviderName = $winEvent.ProviderName
+                        Message = $winEvent.Message
                     }
                 }
             }
@@ -394,6 +400,111 @@ function Get-UpdateFileForWindowsRelease {
     return $matchingFiles[0].FullName
 }
 
+function Invoke-ComputerUpdate {
+    param (
+        [Parameter(Mandatory)]
+        [string]$ComputerName,
+
+        [Parameter(Mandatory)]
+        [string]$UpdateSourcePath,
+
+        [bool]$DryRun,
+
+        [int]$TimeoutSeconds,
+
+        [bool]$SkipVerification
+    )
+
+    $ErrorActionPreference = 'Stop'
+
+    try {
+        try {
+            $null = Test-WSMan -ComputerName $ComputerName -ErrorAction Stop
+        }
+        catch {
+            return New-ReportRow -ComputerName $ComputerName -Status 'Unreachable' -Message 'WinRM недоступен'
+        }
+
+        $windowsBuild = Get-WinBuild -ComputerName $ComputerName
+        if (-not $windowsBuild) {
+            return New-ReportRow -ComputerName $ComputerName -Status 'VersionDetectionFailed' `
+                -Message 'Не удалось определить версию Windows.'
+        }
+
+        $productName = [string]$windowsBuild.ProductName
+        $supportedReleases = @('1809', '21H2')
+        $displayVersion = [string]$windowsBuild.DisplayVersion
+        $releaseId = [string]$windowsBuild.ReleaseId
+        $windowsRelease = if ($displayVersion -in $supportedReleases) {
+            $displayVersion
+        }
+        elseif ($releaseId -in $supportedReleases) {
+            $releaseId
+        }
+        else {
+            $null
+        }
+
+        if ($productName -notmatch 'Windows 10' -or -not $windowsRelease) {
+            $versionDescription = if ($windowsRelease) { $windowsRelease } else { 'неизвестный выпуск' }
+            $message = "Версия не поддерживается: $productName, $versionDescription."
+            return New-ReportRow -ComputerName $ComputerName -Status 'UnsupportedWindowsVersion' -Message $message
+        }
+
+        try {
+            $selectedUpdatePath = Get-UpdateFileForWindowsRelease `
+                -UpdateSourcePath $UpdateSourcePath `
+                -WindowsRelease $windowsRelease
+        }
+        catch {
+            return New-ReportRow -ComputerName $ComputerName -Status 'UpdateSelectionFailed' `
+                -Message $_.Exception.Message
+        }
+
+        if ($DryRun) {
+            $message = "Обнаружена Windows 10 $windowsRelease; выбран файл: $selectedUpdatePath. Установка не выполнялась."
+            return New-ReportRow -ComputerName $ComputerName -Status 'DryRun' -Success $true -Message $message
+        }
+
+        $installStarted = Get-Date
+        $result = Install-WindowsUpdateOnRemotePC `
+            -ComputerName $ComputerName `
+            -UpdatePath $selectedUpdatePath `
+            -TimeoutSeconds $TimeoutSeconds `
+            -SkipVerification:$SkipVerification
+
+        $kb = Get-UpdateKbNumber -Path $selectedUpdatePath
+        $serviceLogVerified = $false
+        if ($kb -and $result.Success) {
+            $serviceStatus = Wait-RemoteServicingInstallEvent `
+                -ComputerName $ComputerName `
+                -Kb $kb `
+                -Since $installStarted `
+                -TimeoutSeconds $TimeoutSeconds
+            $serviceLogVerified = [bool]$serviceStatus.Found
+            if ($serviceLogVerified) {
+                $result.Message = "$($result.Message) Журнал Установка подтверждает $kb (Servicing/Event ID 4)."
+            }
+            else {
+                $result.Message = "$($result.Message) Событие установки $kb в журнале Установка за период опроса не найдено."
+            }
+        }
+
+        return New-ReportRow -ComputerName $ComputerName `
+            -Status $result.Status `
+            -Success $result.Success `
+            -ExitCode $result.ExitCode `
+            -NeedsReboot $result.NeedsReboot `
+            -Verified $result.Verified `
+            -Message $result.Message `
+            -ServiceLogVerified $serviceLogVerified `
+            -PackageKb $(if ($kb) { $kb } else { '' })
+    }
+    catch {
+        return New-ReportRow -ComputerName $ComputerName -Status 'Error' -Message $_.Exception.Message
+    }
+}
+
 $logRoot = if ($env:ProgramData) { $env:ProgramData } else { $HOME }
 $effectiveLogPath = if ([string]::IsNullOrWhiteSpace($env:REMOTEMGMT_LOG_PATH)) {
     Join-Path (Join-Path $logRoot 'RemoteMgmt') 'remote-mgmt.jsonl'
@@ -441,7 +552,7 @@ if ($computers.Count -eq 0) {
     return
 }
 
-Write-Host "Компьютеров к обработке: $($computers.Count)" -ForegroundColor Yellow
+Write-Host "Компьютеров к обработке: $($computers.Count); одновременно: $ThrottleLimit" -ForegroundColor Yellow
 
 if ($DryRun) {
     Write-Host 'Режим DryRun: установка и копирование файлов отключены.' -ForegroundColor Yellow
@@ -453,127 +564,113 @@ else {
     }
 }
 
+$runspaceInitialState = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+$runspaceInitialState.ImportPSModule(@((Join-Path $PSScriptRoot 'remotemgmt.psm1')))
+$runspaceInitialState.Commands.Add(
+    [System.Management.Automation.Runspaces.SessionStateScriptEntry]::new(
+        ". '$((Join-Path $PSScriptRoot 'RemoteMgmt.ScriptHelpers.ps1').Replace("'", "''"))'"
+    )
+)
+foreach ($functionName in @(
+        'New-ReportRow',
+        'Test-RemoteServicingInstallEvent',
+        'Wait-RemoteServicingInstallEvent',
+        'Get-UpdateFileForWindowsRelease',
+        'Invoke-ComputerUpdate'
+    )) {
+    $functionDefinition = (Get-Item "Function:\$functionName").Definition
+    $runspaceInitialState.Commands.Add(
+        [System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new(
+            $functionName,
+            $functionDefinition
+        )
+    )
+}
+
+$runspacePool = [runspacefactory]::CreateRunspacePool(1, $ThrottleLimit, $runspaceInitialState, $Host)
+$runspacePool.Open()
+$pending = New-Object System.Collections.Generic.List[object]
+$completedRows = New-Object object[] $computers.Count
+$completedCount = 0
+
+try {
+    for ($index = 0; $index -lt $computers.Count; $index++) {
+        $powershell = [powershell]::Create()
+        $powershell.RunspacePool = $runspacePool
+        $asyncResult = $powershell.AddCommand('Invoke-ComputerUpdate').
+            AddParameter('ComputerName', $computers[$index]).
+            AddParameter('UpdateSourcePath', $UpdateFilePath).
+            AddParameter('DryRun', [bool]$DryRun).
+            AddParameter('TimeoutSeconds', $TimeoutSeconds).
+            AddParameter('SkipVerification', [bool]$SkipVerification).
+            BeginInvoke()
+        $pending.Add([pscustomobject]@{
+                Index = $index
+                ComputerName = $computers[$index]
+                PowerShell = $powershell
+                AsyncResult = $asyncResult
+            })
+    }
+
+    while ($pending.Count -gt 0) {
+        $madeProgress = $false
+        for ($pendingIndex = $pending.Count - 1; $pendingIndex -ge 0; $pendingIndex--) {
+            $task = $pending[$pendingIndex]
+            if (-not $task.AsyncResult.IsCompleted) {
+                continue
+            }
+
+            try {
+                $taskResult = @($task.PowerShell.EndInvoke($task.AsyncResult))
+                if ($taskResult.Count -ne 1) {
+                    throw "Worker вернул неожиданный результат (объектов: $($taskResult.Count))."
+                }
+                $row = $taskResult[0]
+            }
+            catch {
+                $row = New-ReportRow -ComputerName $task.ComputerName -Status 'Error' `
+                    -Message "Ошибка параллельной обработки: $($_.Exception.Message)"
+            }
+            finally {
+                $task.PowerShell.Dispose()
+            }
+
+            $completedRows[$task.Index] = $row
+            $pending.RemoveAt($pendingIndex)
+            $completedCount++
+            $madeProgress = $true
+
+            $color = if ($row.Success) { 'Green' } else { 'Red' }
+            if ($row.Status -eq 'AccessDenied' -or $row.Status -eq 'Error') {
+                Write-Host ("{0,-20} {1}: {2}" -f $row.ComputerName, $row.Status, $row.Message) -ForegroundColor $color
+            }
+            elseif ($row.Status -eq 'DryRun') {
+                Write-Host ("{0,-20} DryRun: {1}" -f $row.ComputerName, $row.Message) -ForegroundColor Cyan
+            }
+            else {
+                Write-Host ("{0,-20} {1}" -f $row.ComputerName, $row.Status) -ForegroundColor $color
+            }
+            Write-Progress -Activity 'Установка обновления' -Status $row.ComputerName `
+                -PercentComplete ([int](100 * $completedCount / $computers.Count))
+        }
+
+        if (-not $madeProgress) {
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
+finally {
+    foreach ($task in $pending) {
+        $task.PowerShell.Stop()
+        $task.PowerShell.Dispose()
+    }
+    $runspacePool.Close()
+    $runspacePool.Dispose()
+}
+
 $rows = New-Object System.Collections.Generic.List[object]
-$index = 0
-
-foreach ($computer in $computers) {
-    $index++
-    Write-Progress -Activity 'Установка обновления' -Status $computer `
-        -PercentComplete ([int](100 * $index / $computers.Count))
-
-    # Test-WSMan проверяет именно WinRM, а не ICMP, который часто заблокирован
-    $reachable = $false
-    try {
-        $null = Test-WSMan -ComputerName $computer -ErrorAction Stop
-        $reachable = $true
-    }
-    catch {
-        Write-Verbose "WinRM недоступен: $computer - $($_.Exception.Message)"
-    }
-
-    if (-not $reachable) {
-        Write-Host ("{0,-20} недоступен (WinRM)" -f $computer) -ForegroundColor Red
-        $rows.Add((New-ReportRow -ComputerName $computer -Status 'Unreachable' -Message 'WinRM недоступен'))
-        continue
-    }
-
-    $windowsBuild = Get-WinBuild -ComputerName $computer
-    if (-not $windowsBuild) {
-        $message = 'Не удалось определить версию Windows.'
-        Write-Host ("{0,-20} ошибка: {1}" -f $computer, $message) -ForegroundColor Red
-        $rows.Add((New-ReportRow -ComputerName $computer -Status 'VersionDetectionFailed' -Message $message))
-        continue
-    }
-
-    $productName = [string]$windowsBuild.ProductName
-    $supportedReleases = @('1809', '21H2')
-    $displayVersion = [string]$windowsBuild.DisplayVersion
-    $releaseId = [string]$windowsBuild.ReleaseId
-    $windowsRelease = if ($displayVersion -in $supportedReleases) {
-        $displayVersion
-    }
-    elseif ($releaseId -in $supportedReleases) {
-        $releaseId
-    }
-    else {
-        $null
-    }
-
-    if ($productName -notmatch 'Windows 10' -or -not $windowsRelease) {
-        $versionDescription = if ($windowsRelease) { $windowsRelease } else { 'неизвестный выпуск' }
-        $message = "Версия не поддерживается: $productName, $versionDescription."
-        Write-Host ("{0,-20} пропуск: {1}" -f $computer, $message) -ForegroundColor Red
-        $rows.Add((New-ReportRow -ComputerName $computer -Status 'UnsupportedWindowsVersion' -Message $message))
-        continue
-    }
-
-    try {
-        $selectedUpdatePath = Get-UpdateFileForWindowsRelease `
-            -UpdateSourcePath $UpdateFilePath `
-            -WindowsRelease $windowsRelease
-    }
-    catch {
-        Write-Host ("{0,-20} ошибка: {1}" -f $computer, $_.Exception.Message) -ForegroundColor Red
-        $rows.Add((New-ReportRow -ComputerName $computer -Status 'UpdateSelectionFailed' -Message $_.Exception.Message))
-        continue
-    }
-
-    if ($DryRun) {
-        $message = "Обнаружена Windows 10 $windowsRelease; выбран файл: $selectedUpdatePath. Установка не выполнялась."
-        Write-Host ("{0,-20} DryRun: Windows 10 {1}; {2}" -f $computer, $windowsRelease, $selectedUpdatePath) `
-            -ForegroundColor Cyan
-        $rows.Add((New-ReportRow -ComputerName $computer -Status 'DryRun' -Success $true -Message $message))
-        continue
-    }
-
-    try {
-        $installStarted = Get-Date
-        $result = Install-WindowsUpdateOnRemotePC `
-            -ComputerName $computer `
-            -UpdatePath $selectedUpdatePath `
-            -TimeoutSeconds $TimeoutSeconds `
-            -SkipVerification:$SkipVerification
-    }
-    catch {
-        Write-Host ("{0,-20} ошибка: {1}" -f $computer, $_.Exception.Message) -ForegroundColor Red
-        $rows.Add((New-ReportRow -ComputerName $computer -Status 'Error' -Message $_.Exception.Message))
-        continue
-    }
-
-    $kb = Get-UpdateKbNumber -Path $selectedUpdatePath
-    $serviceLogVerified = $false
-    if ($kb -and $result.Success) {
-        $serviceStatus = Wait-RemoteServicingInstallEvent `
-            -ComputerName $computer `
-            -Kb $kb `
-            -Since $installStarted `
-            -TimeoutSeconds $TimeoutSeconds
-        $serviceLogVerified = [bool]$serviceStatus.Found
-        if ($serviceLogVerified) {
-            $result.Message = "$($result.Message) Журнал Установка подтверждает $kb (Servicing/Event ID 4)."
-        }
-        else {
-            $result.Message = "$($result.Message) Событие установки $kb в журнале Установка за период опроса не найдено."
-        }
-    }
-
-    $color = if ($result.Success) { 'Green' } else { 'Red' }
-    if ($result.Status -eq 'AccessDenied') {
-        Write-Host ("{0,-20} {1}: {2}" -f $computer, $result.Status, $result.Message) -ForegroundColor $color
-    }
-    else {
-        Write-Host ("{0,-20} {1}" -f $computer, $result.Status) -ForegroundColor $color
-    }
-
-    $rows.Add((New-ReportRow -ComputerName $computer `
-                -Status $result.Status `
-                -Success $result.Success `
-                -ExitCode $result.ExitCode `
-                -NeedsReboot $result.NeedsReboot `
-                -Verified $result.Verified `
-                -Message $result.Message `
-                -ServiceLogVerified $serviceLogVerified `
-                -PackageKb $(if ($kb) { $kb } else { '' })))
+foreach ($row in $completedRows) {
+    $rows.Add($row)
 }
 
 Write-Progress -Activity 'Установка обновления' -Completed

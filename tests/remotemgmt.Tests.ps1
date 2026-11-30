@@ -15,7 +15,6 @@ Describe 'remotemgmt module exports' {
             'Get-WinBuild'
             'Get-InstalledWindowsUpdate'
             'Install-WindowsUpdateOnRemotePC'
-            'Install-WindowsUpdateFromRepositoryOnRemotePC'
             'Start-WsusAgent'
             'Install-MsiOnRemotePC'
             'Find-KB-onRemotePC'
@@ -378,32 +377,6 @@ Describe 'remote CAB update installation' {
         $helperDefinition | Should -Match 'WaitForExit\(\$TimeoutMs\)'
         $helperDefinition | Should -Match '\$TimeoutSeconds \* 1000'
         $helperDefinition | Should -Match 'Installer = ''dism\.exe'''
-    }
-}
-
-Describe 'Install-WindowsUpdateFromRepositoryOnRemotePC' {
-    BeforeEach {
-        Mock -ModuleName remotemgmt Test-Path { $true }
-        Mock -ModuleName remotemgmt Open-RemoteSession { 'session' }
-        Mock -ModuleName remotemgmt Get-RemoteTempPath { 'C:\Windows\Temp\update.msu' }
-        Mock -ModuleName remotemgmt Copy-UpdateFileToRemotePC {}
-        Mock -ModuleName remotemgmt Remove-RemoteTempFile {}
-        Mock -ModuleName remotemgmt Close-RemoteSession {}
-        Mock -ModuleName remotemgmt Invoke-RemoteMsuExtractAndCabInstall {
-            [pscustomobject]@{ ExitCode = 0; TimedOut = $false; Installer = 'dism.exe' }
-        }
-    }
-
-    It 'copies the update from the repository and installs it remotely' {
-        $result = Install-WindowsUpdateFromRepositoryOnRemotePC `
-            -ComputerName 'pc01' `
-            -RepositoryPath '\\fileserver\Updates\fix.msu'
-
-        $result.Status | Should -Be 'Installed'
-        $result.Success | Should -Be $true
-        Should -Invoke -CommandName Copy-UpdateFileToRemotePC -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
-            $SourcePath -eq '\\fileserver\Updates\fix.msu' -and $DestinationPath -eq 'C:\Windows\Temp\update.msu'
-        }
     }
 }
 

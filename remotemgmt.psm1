@@ -10,7 +10,6 @@
     Get-InstalledWindowsUpdate - получает названия пакетов обновлений, подходящих под заданные фильтры
     Install-WindowsUpdateOnRemotePC - копирует MSU на удаленный компьютер, распаковывает его и устанавливает CAB через DISM,
         возвращая структурированный результат установки (Status, ExitCode, NeedsReboot, Verified)
-    Install-WindowsUpdateFromRepositoryOnRemotePC - устанавливает MSU-файл из централизованного хранилища
     Install-MsiOnRemotePC - устанавливает MSI пакет на удаленном компьютере
     Start-WsusAgent - инициирует поиск обновлений через клиент Windows Update на удаленном компьютере
     Get-WinBuild - получает версию сборки Windows на удаленном компьютере
@@ -38,7 +37,7 @@
 
 .FUNCTIONS
     Copy-ToRemotePC, Get-LocalAdmin, Get-LocalFile, Start-RemoteProgram, Get-WinBuild, Get-InstalledWindowsUpdate,
-    Install-WindowsUpdateOnRemotePC, Install-WindowsUpdateFromRepositoryOnRemotePC, Install-MsiOnRemotePC,
+    Install-WindowsUpdateOnRemotePC, Install-MsiOnRemotePC,
     Find-KB-onRemotePC, Remove-AppOnRemotePC, Get-AppFromRemotePC, Start-WsusAgent, Disable-ServiceOnRemotePC,
     Start-ServiceOnRemotePC, Enable-ServiceOnRemotePC, Set-ServiceStartupTypeOnRemotePC,
     Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC
@@ -634,25 +633,6 @@ function Install-WindowsUpdateOnRemotePC {
         -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
 }
 
-function Install-WindowsUpdateFromRepositoryOnRemotePC {
-    [CmdletBinding()]
-    param (
-        [Parameter(Mandatory)]
-        [string]$ComputerName,
-
-        [Parameter(Mandatory)]
-        [string]$RepositoryPath,
-
-        [ValidateRange(1, 86400)]
-        [int]$TimeoutSeconds = 1800,
-
-        [switch]$SkipVerification
-    )
-
-    Install-WindowsUpdateFileOnRemotePC -ComputerName $ComputerName -UpdatePath $RepositoryPath `
-        -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
-}
-
 function Start-WsusAgent {
     param (
         [string]$ComputerName
@@ -1067,7 +1047,6 @@ $publicFunctions = @(
     'Get-WinBuild'
     'Get-InstalledWindowsUpdate'
     'Install-WindowsUpdateOnRemotePC'
-    'Install-WindowsUpdateFromRepositoryOnRemotePC'
     'Start-WsusAgent'
     'Install-MsiOnRemotePC'
     'Find-KB-onRemotePC'
