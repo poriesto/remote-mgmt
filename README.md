@@ -79,7 +79,7 @@ Start-WsusAgent -ComputerName PC01
 $result = Install-WindowsUpdateOnRemotePC -ComputerName PC01 -UpdatePath "C:\Updates\windows-update.msu"
 $result.Status     # Installed, RebootRequired, AlreadyInstalled, NotApplicable, Cancelled, AccessDenied, Timeout, Failed
 $result.Success    # $true для Installed, RebootRequired и AlreadyInstalled
-$result.ExitCode   # код возврата DISM (или WUSA при ошибке распаковки MSU)
+$result.ExitCode   # код возврата DISM (или expand.exe при ошибке распаковки MSU)
 $result.Verified   # $true/$false/$null — найден ли KB через Get-HotFix
 Install-WindowsUpdateFromRepositoryOnRemotePC -ComputerName PC01 -RepositoryPath "\\fileserver\Updates\windows-update.msu"
 Find-PCbyUser -Username "ivanov" # ищет по атрибуту LastLogonUser
@@ -92,7 +92,7 @@ Enable-RemoteRegistryOnRemotePC -ComputerName PC01
 Disable-RemoteRegistryOnRemotePC -ComputerName PC01
 ```
 
-Для обеих функций установки принимается файл `.msu`. Он передаётся на целевой компьютер в `%SystemRoot%\Temp` через сессию PowerShell Remoting (`Copy-Item -ToSession`), поэтому административная шара `C$` и SMB не требуются. Затем WUSA используется только для распаковки MSU; найденные CAB-файлы устанавливаются через DISM (`/Online /Add-Package /PackagePath`). При наличии нескольких CAB сначала устанавливаются пакеты SSU. Таймаут `-TimeoutSeconds` (по умолчанию 1800 секунд) применяется к распаковке и установке каждого CAB. Временные файлы и каталог распаковки удаляются после выполнения.
+Для обеих функций установки принимается файл `.msu`. Он передаётся на целевой компьютер в `%SystemRoot%\Temp` через сессию PowerShell Remoting (`Copy-Item -ToSession`), поэтому административная шара `C$` и SMB не требуются. MSU распаковывается командой `expand.exe -f:*`; найденные CAB-файлы устанавливаются через DISM (`/Online /Add-Package /PackagePath`). При наличии нескольких CAB сначала устанавливаются пакеты SSU. Таймаут `-TimeoutSeconds` (по умолчанию 1800 секунд) применяется к распаковке и установке каждого CAB. Временные файлы и каталог распаковки удаляются после выполнения.
 
 Функции возвращают не `$true`/`$false`, а объект результата: `ComputerName`, `UpdatePath`, `Status`, `Success`, `ExitCode`, `NeedsReboot`, `Verified`, `Duration`, `Message`. Код возврата DISM преобразуется в `Status`: `3010` → `RebootRequired`, `0x80070005` → `AccessDenied`. При `AccessDenied` проверьте, что учётная запись WinRM входит в локальную группу `Administrators` и не ограничена настройками WinRM/JEA. Если в имени файла есть номер KB (например `windows10.0-kb5044284-x64.msu`), после установки выполняется проверка `Get-HotFix`; отсутствие KB там не считается провалом установки, но отражается в `Verified` и `Message`, потому что часть обновлений не попадает в `Win32_QuickFixEngineering` до перезагрузки.
 

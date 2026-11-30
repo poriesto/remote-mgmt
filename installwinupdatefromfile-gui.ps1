@@ -115,7 +115,7 @@ $timeoutBox.Location = [System.Drawing.Point]::new(235, 177)
 $timeoutBox.Size = [System.Drawing.Size]::new(120, 26)
 $form.Controls.Add($timeoutBox)
 
-$workflowLabel = New-Label 'Схема: копирование MSU → распаковка → установка CAB через DISM' 16 210 770
+$workflowLabel = New-Label 'Схема: копирование MSU → expand -f:* → установка CAB через DISM' 16 210 770
 $form.Controls.Add($workflowLabel)
 
 $startButton = [System.Windows.Forms.Button]::new()

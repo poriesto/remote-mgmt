@@ -347,7 +347,7 @@ Describe 'remote CAB update installation' {
             (Get-Command -Name Invoke-RemoteMsuExtractAndCabInstall -CommandType Function).Definition
         }
 
-        $extractPosition = $workflowDefinition.IndexOf('Invoke-RemoteMsuToCab')
+        $extractPosition = $workflowDefinition.IndexOf('Invoke-RemoteMsuExtract')
         $enumeratePosition = $workflowDefinition.IndexOf('Get-ChildItem')
         $installPosition = $workflowDefinition.IndexOf('Invoke-RemoteCabInstall')
 
@@ -357,14 +357,14 @@ Describe 'remote CAB update installation' {
         $workflowDefinition | Should -Match 'Remove-RemoteTempFile'
     }
 
-    It 'uses WUSA only to extract the MSU contents' {
+    It 'uses expand -f:* to extract the MSU contents' {
         $module = Get-Module -Name remotemgmt
         $extractorDefinition = & $module {
-            (Get-Command -Name Invoke-RemoteMsuToCab -CommandType Function).Definition
+            (Get-Command -Name Invoke-RemoteMsuExtract -CommandType Function).Definition
         }
 
-        $extractorDefinition | Should -Match '/extract:'
-        $extractorDefinition | Should -Match "Start-Process -FilePath 'wusa\.exe'"
+        $extractorDefinition | Should -Match "'-f:\*'"
+        $extractorDefinition | Should -Match "System32\\expand\.exe"
         $extractorDefinition | Should -Match 'WaitForExit\(\$TimeoutMs\)'
     }
 

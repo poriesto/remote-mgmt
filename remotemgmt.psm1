@@ -261,7 +261,7 @@ function Get-WindowsUpdateInstallMessage {
         [Parameter(Mandatory)]
         [long]$ExitCode,
 
-        [string]$Installer = 'wusa.exe'
+        [string]$Installer = 'dism.exe'
     )
 
     $hexCode = '0x{0:X8}' -f (ConvertTo-WindowsUpdateUnsignedCode -ExitCode $ExitCode)
@@ -385,7 +385,7 @@ function Invoke-RemoteCabInstall {
     } -ArgumentList $RemotePath, ($TimeoutSeconds * 1000) -ErrorAction Stop
 }
 
-function Invoke-RemoteMsuToCab {
+function Invoke-RemoteMsuExtract {
     param (
         [Parameter(Mandatory)]
         $Session,
@@ -404,19 +404,20 @@ function Invoke-RemoteMsuToCab {
         param ($LocalUpdatePath, $DestPath, $TimeoutMs)
 
         New-Item -Path $DestPath -ItemType Directory -Force -ErrorAction Stop | Out-Null
-        $arguments = @('/extract:"' + $DestPath + '"', "`"$LocalUpdatePath`"")
+        $expandPath = Join-Path $env:SystemRoot 'System32\expand.exe'
+        $arguments = @('-f:*', "`"$LocalUpdatePath`"", "`"$DestPath`"")
 
-        $process = Start-Process -FilePath 'wusa.exe' -ArgumentList $arguments -PassThru -ErrorAction Stop
+        $process = Start-Process -FilePath $expandPath -ArgumentList $arguments -PassThru -ErrorAction Stop
         if (-not $process.WaitForExit($TimeoutMs)) {
             try { $process.Kill() }
-            catch { Write-Verbose "Не удалось остановить wusa.exe при распаковке: $($_.Exception.Message)" }
-            return [pscustomobject]@{ ExitCode = -1; TimedOut = $true; Installer = 'wusa.exe (извлечение MSU)' }
+            catch { Write-Verbose "Не удалось остановить expand.exe: $($_.Exception.Message)" }
+            return [pscustomobject]@{ ExitCode = -1; TimedOut = $true; Installer = 'expand.exe (распаковка MSU)' }
         }
 
         return [pscustomobject]@{
             ExitCode = [int]$process.ExitCode
             TimedOut = $false
-            Installer = 'wusa.exe (извлечение MSU)'
+            Installer = 'expand.exe (распаковка MSU)'
         }
     } -ArgumentList $RemotePath, $DestinationPath, ($TimeoutSeconds * 1000) -ErrorAction Stop
 }
@@ -438,7 +439,7 @@ function Invoke-RemoteMsuExtractAndCabInstall {
     )
 
     try {
-        $extractResult = Invoke-RemoteMsuToCab -Session $Session -RemotePath $RemotePath `
+        $extractResult = Invoke-RemoteMsuExtract -Session $Session -RemotePath $RemotePath `
             -DestinationPath $cabTempPath -TimeoutSeconds $TimeoutSeconds
         if ($extractResult.TimedOut -or
             (ConvertTo-WindowsUpdateUnsignedCode -ExitCode $extractResult.ExitCode) -ne 0) {
@@ -553,7 +554,7 @@ function Install-WindowsUpdateFileOnRemotePC {
             $install.Installer
         }
         else {
-            'wusa.exe'
+            'dism.exe'
         }
 
         if ($install.TimedOut) {
@@ -594,7 +595,7 @@ function Install-WindowsUpdateFileOnRemotePC {
             $reportedCode = if ($_.Exception.Message -match '\b2147942405\b') { 2147942405 } else { $_.Exception.HResult }
             $result = New-UpdateInstallResult -ComputerName $ComputerName -UpdatePath $UpdatePath `
                 -Status 'AccessDenied' -ExitCode $reportedCode -Duration ((Get-Date) - $started) `
-                -Message (Get-WindowsUpdateInstallMessage -Status 'AccessDenied' -ExitCode $reportedCode -Installer 'WUSA/DISM')
+                -Message (Get-WindowsUpdateInstallMessage -Status 'AccessDenied' -ExitCode $reportedCode -Installer 'expand.exe/DISM')
         }
         else {
             $result = New-UpdateInstallFailure -ComputerName $ComputerName -UpdatePath $UpdatePath -Started $started `
