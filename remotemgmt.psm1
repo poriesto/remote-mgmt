@@ -10,7 +10,6 @@
     Get-InstalledWindowsUpdate - получает названия пакетов обновлений, подходящих под заданные фильтры
     Install-WindowsUpdateOnRemotePC - копирует MSU на удаленный компьютер, распаковывает его и устанавливает CAB через DISM,
         возвращая структурированный результат установки (Status, ExitCode, NeedsReboot, Verified)
-    Install-WindowsUpdateFromRepositoryOnRemotePC - устанавливает MSU-файл из централизованного хранилища
     Install-MsiOnRemotePC - устанавливает MSI пакет на удаленном компьютере
     Start-WsusAgent - инициирует поиск обновлений через клиент Windows Update на удаленном компьютере
     Get-WinBuild - получает версию сборки Windows на удаленном компьютере
@@ -25,8 +24,6 @@
     Set-ServiceStartupTypeOnRemotePC - изменяет тип запуска службы на удаленном компьютере
     Get-ServiceStartupTypeOnRemotePC - получает тип запуска службы на удаленном компьютере
     Get-ServiceStatusOnRemotePC - получает статус службы на удаленном компьютере
-    Find-PCbyUser - ищет компьютер по атрибуту LastLogonUser в Active Directory
-    Find-PCbyUserInDescription - ищет компьютер по имени пользователя в поле Description объекта Active Directory
     Fix-Winrm - исправляет ошибки в работе WinRM на удаленном компьютере
     Disable-WindowsFirewallOnRemotePC - отключает брандмауэр Windows на удаленном компьютере
     Enable-WindowsFirewallOnRemotePC - включает брандмауэр Windows на удаленном компьютере
@@ -40,11 +37,13 @@
 
 .FUNCTIONS
     Copy-ToRemotePC, Get-LocalAdmin, Get-LocalFile, Start-RemoteProgram, Get-WinBuild, Get-InstalledWindowsUpdate,
-    Install-WindowsUpdateOnRemotePC, Install-WindowsUpdateFromRepositoryOnRemotePC, Install-MsiOnRemotePC,
+    Install-WindowsUpdateOnRemotePC, Install-MsiOnRemotePC,
     Find-KB-onRemotePC, Remove-AppOnRemotePC, Get-AppFromRemotePC, Start-WsusAgent, Disable-ServiceOnRemotePC,
     Start-ServiceOnRemotePC, Enable-ServiceOnRemotePC, Set-ServiceStartupTypeOnRemotePC,
-    Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC, Find-PCbyUser, Find-PCbyUserInDescription
+    Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC
 #>
+
+. (Join-Path $PSScriptRoot 'RemoteMgmt.ScriptHelpers.ps1')
 
 function Copy-ToRemotePC {
     param (
@@ -275,19 +274,6 @@ function Get-WindowsUpdateInstallMessage {
         'AccessDenied' { return "Отказано в доступе ($hexCode): $Installer запущен от имени учетной записи WinRM. Проверьте ее членство в локальной группе Administrators и ограничения WinRM/JEA." }
         default { return "$Installer завершился с кодом $ExitCode ($hexCode)." }
     }
-}
-
-function Get-UpdateKbNumber {
-    param (
-        [Parameter(Mandatory)]
-        [string]$Path
-    )
-
-    if ($Path -match '(?i)kb(\d{6,8})') {
-        return "KB$($Matches[1])"
-    }
-
-    return $null
 }
 
 function Open-RemoteSession {
@@ -647,25 +633,6 @@ function Install-WindowsUpdateOnRemotePC {
         -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
 }
 
-function Install-WindowsUpdateFromRepositoryOnRemotePC {
-    [CmdletBinding()]
-    param (
-        [Parameter(Mandatory)]
-        [string]$ComputerName,
-
-        [Parameter(Mandatory)]
-        [string]$RepositoryPath,
-
-        [ValidateRange(1, 86400)]
-        [int]$TimeoutSeconds = 1800,
-
-        [switch]$SkipVerification
-    )
-
-    Install-WindowsUpdateFileOnRemotePC -ComputerName $ComputerName -UpdatePath $RepositoryPath `
-        -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
-}
-
 function Start-WsusAgent {
     param (
         [string]$ComputerName
@@ -929,36 +896,6 @@ function Set-ServiceStartupTypeOnRemotePC {
     }
 }
 
-function Find-PCbyUser {
-    param (
-        [string]$Username
-    )
-    try {
-        $computer = Get-ADComputer -Filter {LastLogonUser -eq $Username} -Properties LastLogonUser | Select-Object -ExpandProperty Name
-        return $computer
-    }
-    catch {
-        Write-Warning "Ошибка при поиске компьютера для пользователя $Username : $_"
-        return $false
-    }
-}
-
-function Find-PCbyUserInDescription {
-    param (
-        [string]$Username
-    )
-    try {
-        $descriptionFilter = "*$Username*"
-        $computer = Get-ADComputer -Filter { Description -like $descriptionFilter } -Properties Description |
-            Select-Object -ExpandProperty Name
-        return $computer
-    }
-    catch {
-        Write-Warning "Ошибка при поиске компьютера для пользователя $Username : $_"
-        return $false
-    }
-}
-
 $script:RemoteMgmtLogLock = New-Object object
 
 function Write-RemoteMgmtLog {
@@ -1102,16 +1039,6 @@ function Disable-RemoteRegistryOnRemotePC {
     }
 }
 
-if (-not (Get-Command -Name Get-ADComputer -ErrorAction SilentlyContinue)) {
-    function Get-ADComputer {
-        param(
-            [string[]]$Filter,
-            [string[]]$Properties
-        )
-        throw 'Get-ADComputer is unavailable. Install and import the ActiveDirectory module.'
-    }
-}
-
 $publicFunctions = @(
     'Copy-ToRemotePC'
     'Get-LocalAdmin'
@@ -1120,7 +1047,6 @@ $publicFunctions = @(
     'Get-WinBuild'
     'Get-InstalledWindowsUpdate'
     'Install-WindowsUpdateOnRemotePC'
-    'Install-WindowsUpdateFromRepositoryOnRemotePC'
     'Start-WsusAgent'
     'Install-MsiOnRemotePC'
     'Find-KB-onRemotePC'
@@ -1132,8 +1058,6 @@ $publicFunctions = @(
     'Set-ServiceStartupTypeOnRemotePC'
     'Get-ServiceStartupTypeOnRemotePC'
     'Get-ServiceStatusOnRemotePC'
-    'Find-PCbyUser'
-    'Find-PCbyUserInDescription'
     'Repair-Winrm'
     'Enable-RemoteRegistryOnRemotePC'
     'Disable-RemoteRegistryOnRemotePC'

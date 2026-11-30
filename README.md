@@ -10,14 +10,14 @@
 
 - удалённая установка и удаление приложений;
 - установка MSI-пакетов на удалённый компьютер;
-- установка автономных MSU-обновлений с локального компьютера или из централизованного хранилища;
+- установка автономных MSU-обновлений с локального компьютера или из доступного ему сетевого хранилища;
 - просмотр подходящих под заданные фильтры пакетов обновлений и поиск установленного патча KB;
 - запуск и управление службами на удалённых машинах;
 - получение сведений о версии Windows и сборке ОС;
 - копирование файлов на удалённый компьютер;
 - просмотр локальных администраторов и сведений о версии указанного файла;
 - запуск программ на удалённой машине;
-- поиск компьютера по имени пользователя через атрибут `LastLogonUser` или поле `Description` объекта компьютера;
+- вспомогательные функции поиска компьютера по `LastLogonUser` или `Description` (отдельный файл, не часть модуля);
 - инициирование поиска обновлений через клиент Windows Update на удалённом компьютере.
 - настройка WinRM и удалённого реестра;
 - включение и отключение брандмауэра Windows на удалённых компьютерах.
@@ -28,7 +28,6 @@
 - `Find-KB-onRemotePC`
 - `Get-InstalledWindowsUpdate`
 - `Install-WindowsUpdateOnRemotePC`
-- `Install-WindowsUpdateFromRepositoryOnRemotePC`
 - `Install-MsiOnRemotePC`
 - `Start-WsusAgent`
 - `Get-WinBuild`
@@ -43,8 +42,6 @@
 - `Set-ServiceStartupTypeOnRemotePC`
 - `Get-ServiceStartupTypeOnRemotePC`
 - `Get-ServiceStatusOnRemotePC`
-- `Find-PCbyUser`
-- `Find-PCbyUserInDescription`
 - `Repair-Winrm`
 - `Disable-WindowsFirewallOnRemotePC`
 - `Enable-WindowsFirewallOnRemotePC`
@@ -60,10 +57,13 @@
 - модуль Active Directory, если используются функции поиска компьютеров или сценарий пакетного запуска проверки WSUS;
 - административные права на целевых компьютерах для операций настройки системы и управления службами.
 
-Модуль и вспомогательный сценарий рассчитаны на выполнение с Windows-компьютера в доменной среде. Для функций поиска в Active Directory предварительно импортируйте модуль:
+Модуль и вспомогательный сценарий рассчитаны на выполнение с Windows-компьютера в доменной среде. Для вспомогательных функций поиска компьютеров импортируйте Active Directory и dot-source helper:
 
 ```powershell
 Import-Module ActiveDirectory
+. ./Find-PCbyUser.Helpers.ps1
+Find-PCbyUser -Username "ivanov"
+Find-PCbyUserInDescription -Username "ivanov"
 ```
 
 ## Пример использования
@@ -81,9 +81,6 @@ $result.Status     # Installed, RebootRequired, AlreadyInstalled, NotApplicable,
 $result.Success    # $true для Installed, RebootRequired и AlreadyInstalled
 $result.ExitCode   # код возврата DISM (или expand.exe при ошибке распаковки MSU)
 $result.Verified   # $true/$false/$null — найден ли KB через Get-HotFix
-Install-WindowsUpdateFromRepositoryOnRemotePC -ComputerName PC01 -RepositoryPath "\\fileserver\Updates\windows-update.msu"
-Find-PCbyUser -Username "ivanov" # ищет по атрибуту LastLogonUser
-Find-PCbyUserInDescription -Username "ivanov" # ищет "ivanov" в поле Description компьютера в Active Directory
 Install-MsiOnRemotePC -ComputerName PC01 -MsiPath "C:\Packages\app.msi" -MsiArgs "/quiet"
 Repair-Winrm -ComputerName PC01
 Disable-WindowsFirewallOnRemotePC -ComputerName PC01
@@ -92,7 +89,7 @@ Enable-RemoteRegistryOnRemotePC -ComputerName PC01
 Disable-RemoteRegistryOnRemotePC -ComputerName PC01
 ```
 
-Для обеих функций установки принимается файл `.msu`. Он передаётся на целевой компьютер в `%SystemRoot%\Temp` через сессию PowerShell Remoting (`Copy-Item -ToSession`), поэтому административная шара `C$` и SMB не требуются. MSU распаковывается командой `expand.exe -f:*`; найденные CAB-файлы устанавливаются через DISM (`/Online /Add-Package /PackagePath`). При наличии нескольких CAB сначала устанавливаются пакеты SSU. Таймаут `-TimeoutSeconds` (по умолчанию 1800 секунд) применяется к распаковке и установке каждого CAB. Временные файлы и каталог распаковки удаляются после выполнения.
+`Install-WindowsUpdateOnRemotePC` принимает файл `.msu`, в том числе расположенный в сетевом хранилище, доступном запускающей скрипт учётной записи. Файл передаётся на целевой компьютер в `%SystemRoot%\Temp` через сессию PowerShell Remoting (`Copy-Item -ToSession`), поэтому административная шара `C$` и SMB не требуются. MSU распаковывается командой `expand.exe -f:*`; найденные CAB-файлы устанавливаются через DISM (`/Online /Add-Package /PackagePath`). При наличии нескольких CAB сначала устанавливаются пакеты SSU. Таймаут `-TimeoutSeconds` (по умолчанию 1800 секунд) применяется к распаковке и установке каждого CAB. Временные файлы и каталог распаковки удаляются после выполнения.
 
 Функции возвращают не `$true`/`$false`, а объект результата: `ComputerName`, `UpdatePath`, `Status`, `Success`, `ExitCode`, `NeedsReboot`, `Verified`, `Duration`, `Message`. Код возврата DISM преобразуется в `Status`: `3010` → `RebootRequired`, `0x80070005` → `AccessDenied`. При `AccessDenied` проверьте, что учётная запись WinRM входит в локальную группу `Administrators` и не ограничена настройками WinRM/JEA. Если в имени файла есть номер KB (например `windows10.0-kb5044284-x64.msu`), после установки выполняется проверка `Get-HotFix`; отсутствие KB там не считается провалом установки, но отражается в `Verified` и `Message`, потому что часть обновлений не попадает в `Win32_QuickFixEngineering` до перезагрузки.
 
@@ -107,11 +104,12 @@ Disable-RemoteRegistryOnRemotePC -ComputerName PC01
 ```powershell
 .\installwinupdatefromfile.ps1 -UpdateFilePath C:\Updates\KB5044284.msu -AdGroupName Workstations
 .\installwinupdatefromfile.ps1 -UpdateFilePath C:\Updates -ComputerListFile C:\Updates\computers.txt -DryRun
+.\installwinupdatefromfile.ps1 -UpdateFilePath C:\Updates -ComputerListFile C:\Updates\computers.txt -ThrottleLimit 10
 ```
 
 Без параметров сценарий запрашивает путь к пакету и источник списка компьютеров. Перед обработкой проверяется доступность WinRM (`Test-WSMan`); недоступные компьютеры попадают в отчёт как `Unreachable`. При использовании папки сценарий определяет выпуск Windows удалённого компьютера и выбирает соответствующий MSU. В режиме `-DryRun` он выполняет проверки доступности и версии, выбирает пакет, но не копирует и не устанавливает обновление.
 
-По завершении выводятся сводка по статусам и список компьютеров, требующих перезагрузки; CSV-отчёт `update_result_<дата>.csv` сохраняется в каталоге сценария. Если есть неуспешные компьютеры, сценарий завершается с кодом 1. Поддерживаются `-WhatIf` (одно подтверждение для всей группы), `-DryRun`, `-TimeoutSeconds`, `-LogPath` и `-SkipVerification`. Для графического запуска в Windows используйте `installwinupdatefromfile-gui.ps1`; тестовый запуск в GUI включён по умолчанию.
+Компьютеры обрабатываются параллельно; `-ThrottleLimit` задаёт максимальное число одновременных обработчиков (по умолчанию 5, допустимо 1–64). Результаты и CSV сохраняются в исходном порядке списка. По завершении выводятся сводка по статусам и список компьютеров, требующих перезагрузки; CSV-отчёт `update_result_<дата>.csv` сохраняется в каталоге сценария. Если есть неуспешные компьютеры, сценарий завершается с кодом 1. Поддерживаются `-WhatIf` (одно подтверждение для всей группы), `-DryRun`, `-TimeoutSeconds`, `-ThrottleLimit`, `-LogPath` и `-SkipVerification`. Для графического запуска в Windows используйте `installwinupdatefromfile-gui.ps1`; тестовый запуск в GUI включён по умолчанию.
 
 После установки пакетный сценарий опрашивает затронутые компьютеры и проверяет журнал событий `Установка` (Setup) для событий `Servicing / Event ID 4 / Level Info / System / DISM Package Manager Provider` по идентификатору KB из имени файла. Для успешных установок таймаут опроса использует значение `-TimeoutSeconds` (по умолчанию 30 минут).
 
