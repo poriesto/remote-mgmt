@@ -34,11 +34,15 @@
 .PARAMETER SkipVerification
     Не проверять наличие KB через Get-HotFix после установки.
 
+.PARAMETER DryRun
+    Проверить доступность компьютеров, определить версию Windows и выбрать MSU-файл,
+    не копируя и не устанавливая обновление. Результат проверки сохраняется в CSV.
+
 .EXAMPLE
     .\installwinupdatefromfile.ps1 -UpdateFilePath C:\Updates -AdGroupName Workstations
 
 .EXAMPLE
-    .\installwinupdatefromfile.ps1 -UpdateFilePath .\Updates -ComputerListFile .\computers.txt -WhatIf
+    .\installwinupdatefromfile.ps1 -UpdateFilePath .\Updates -ComputerListFile .\computers.txt -DryRun
 #>
 #Requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
@@ -58,7 +62,9 @@ param (
 
     [string]$LogPath,
 
-    [switch]$SkipVerification
+    [switch]$SkipVerification,
+
+    [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
@@ -204,19 +210,19 @@ function Get-UpdateFileForWindowsRelease {
         return $UpdateSourcePath
     }
 
-    $matches = @(
+    $matchingFiles = @(
         Get-ChildItem -LiteralPath $UpdateSourcePath -File -Filter '*.msu' |
             Where-Object { $_.BaseName -match [regex]::Escape($WindowsRelease) }
     )
 
-    if ($matches.Count -eq 0) {
+    if ($matchingFiles.Count -eq 0) {
         throw "В папке '$UpdateSourcePath' не найден MSU-файл для Windows $WindowsRelease."
     }
-    if ($matches.Count -gt 1) {
-        throw "В папке '$UpdateSourcePath' найдено несколько MSU-файлов для Windows ${WindowsRelease}: $($matches.Name -join ', ')."
+    if ($matchingFiles.Count -gt 1) {
+        throw "В папке '$UpdateSourcePath' найдено несколько MSU-файлов для Windows ${WindowsRelease}: $($matchingFiles.Name -join ', ')."
     }
 
-    return $matches[0].FullName
+    return $matchingFiles[0].FullName
 }
 
 $logRoot = if ($env:ProgramData) { $env:ProgramData } else { $HOME }
@@ -268,9 +274,14 @@ if ($computers.Count -eq 0) {
 
 Write-Host "Компьютеров к обработке: $($computers.Count)" -ForegroundColor Yellow
 
-# Одно подтверждение на всю пачку вместо запроса по каждому компьютеру
-if (-not $PSCmdlet.ShouldProcess(("{0} компьютеров" -f $computers.Count), "Установка $UpdateFilePath")) {
-    return
+if ($DryRun) {
+    Write-Host 'Режим DryRun: установка и копирование файлов отключены.' -ForegroundColor Yellow
+}
+else {
+    # Одно подтверждение на всю пачку вместо запроса по каждому компьютеру
+    if (-not $PSCmdlet.ShouldProcess(("{0} компьютеров" -f $computers.Count), "Установка $UpdateFilePath")) {
+        return
+    }
 }
 
 $rows = New-Object System.Collections.Generic.List[object]
@@ -307,10 +318,17 @@ foreach ($computer in $computers) {
 
     $productName = [string]$windowsBuild.ProductName
     $supportedReleases = @('1809', '21H2')
-    $windowsRelease = @($windowsBuild.DisplayVersion, $windowsBuild.ReleaseId) |
-        ForEach-Object { [string]$_ } |
-        Where-Object { $_ -in $supportedReleases } |
-        Select-Object -First 1
+    $displayVersion = [string]$windowsBuild.DisplayVersion
+    $releaseId = [string]$windowsBuild.ReleaseId
+    $windowsRelease = if ($displayVersion -in $supportedReleases) {
+        $displayVersion
+    }
+    elseif ($releaseId -in $supportedReleases) {
+        $releaseId
+    }
+    else {
+        $null
+    }
 
     if ($productName -notmatch 'Windows 10' -or -not $windowsRelease) {
         $versionDescription = if ($windowsRelease) { $windowsRelease } else { 'неизвестный выпуск' }
@@ -328,6 +346,14 @@ foreach ($computer in $computers) {
     catch {
         Write-Host ("{0,-20} ошибка: {1}" -f $computer, $_.Exception.Message) -ForegroundColor Red
         $rows.Add((New-ReportRow -ComputerName $computer -Status 'UpdateSelectionFailed' -Message $_.Exception.Message))
+        continue
+    }
+
+    if ($DryRun) {
+        $message = "Обнаружена Windows 10 $windowsRelease; выбран файл: $selectedUpdatePath. Установка не выполнялась."
+        Write-Host ("{0,-20} DryRun: Windows 10 {1}; {2}" -f $computer, $windowsRelease, $selectedUpdatePath) `
+            -ForegroundColor Cyan
+        $rows.Add((New-ReportRow -ComputerName $computer -Status 'DryRun' -Success $true -Message $message))
         continue
     }
 
