@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Сценарий берёт список компьютеров из файла, группы Active Directory или из домена
-    и последовательно устанавливает на них обновление через модуль remotemgmt.
+    и устанавливает обновление через модуль remotemgmt: копирует MSU на компьютер,
+    распаковывает его и добавляет CAB-пакет через DISM.
     Список очищается от пустых строк, комментариев и дубликатов, недоступные по WinRM
     компьютеры отсеиваются до установки. Итог выводится сводкой и сохраняется в CSV.
 
@@ -22,11 +23,8 @@
 .PARAMETER AllComputers
     Все включённые клиентские компьютеры домена (фильтр Enabled и Windows).
 
-.PARAMETER InstallMode
-    Параметры wusa.exe. По умолчанию /quiet /norestart.
-
 .PARAMETER TimeoutSeconds
-    Предельное время установки на одном компьютере, секунд. По умолчанию 1800.
+    Предельное время распаковки MSU или установки каждого CAB, секунд. По умолчанию 1800.
 
 .PARAMETER LogPath
     Путь к JSONL-журналу модуля remote-mgmt.
@@ -54,8 +52,6 @@ param (
     [string]$AdGroupName,
 
     [switch]$AllComputers,
-
-    [string]$InstallMode = '/quiet /norestart',
 
     [ValidateRange(1, 86400)]
     [int]$TimeoutSeconds = 1800,
@@ -361,7 +357,6 @@ foreach ($computer in $computers) {
         $result = Install-WindowsUpdateOnRemotePC `
             -ComputerName $computer `
             -UpdatePath $selectedUpdatePath `
-            -InstallMode $InstallMode `
             -TimeoutSeconds $TimeoutSeconds `
             -SkipVerification:$SkipVerification
     }
@@ -372,7 +367,12 @@ foreach ($computer in $computers) {
     }
 
     $color = if ($result.Success) { 'Green' } else { 'Red' }
-    Write-Host ("{0,-20} {1}" -f $computer, $result.Status) -ForegroundColor $color
+    if ($result.Status -eq 'AccessDenied') {
+        Write-Host ("{0,-20} {1}: {2}" -f $computer, $result.Status, $result.Message) -ForegroundColor $color
+    }
+    else {
+        Write-Host ("{0,-20} {1}" -f $computer, $result.Status) -ForegroundColor $color
+    }
 
     $rows.Add((New-ReportRow -ComputerName $computer `
                 -Status $result.Status `

@@ -8,7 +8,7 @@
     Remove-AppOnRemotePC - удаляет приложение на удаленном компьютере
     Find-KB-onRemotePC - ищет установленный KB на удаленном компьютере
     Get-InstalledWindowsUpdate - получает названия пакетов обновлений, подходящих под заданные фильтры
-    Install-WindowsUpdateOnRemotePC - копирует локальный MSU-файл на удаленный компьютер и устанавливает его,
+    Install-WindowsUpdateOnRemotePC - копирует MSU на удаленный компьютер, распаковывает его и устанавливает CAB через DISM,
         возвращая структурированный результат установки (Status, ExitCode, NeedsReboot, Verified)
     Install-WindowsUpdateFromRepositoryOnRemotePC - устанавливает MSU-файл из централизованного хранилища
     Install-MsiOnRemotePC - устанавливает MSI пакет на удаленном компьютере
@@ -219,14 +219,13 @@ function New-UpdateInstallFailure {
         -Status 'Failed' -Message $Message -Duration ((Get-Date) - $Started)
 }
 
-function ConvertTo-WusaUnsignedCode {
+function ConvertTo-WindowsUpdateUnsignedCode {
     param (
         [Parameter(Mandatory)]
         [long]$ExitCode
     )
 
-    # Process.ExitCode возвращает HRESULT как отрицательный Int32, поэтому
-    # 0x80240017 приходит в виде -2145124329.
+    # Process.ExitCode may return an HRESULT as a negative Int32.
     if ($ExitCode -lt 0) {
         return ($ExitCode + 4294967296)
     }
@@ -234,13 +233,13 @@ function ConvertTo-WusaUnsignedCode {
     return $ExitCode
 }
 
-function Get-WusaInstallStatus {
+function Get-WindowsUpdateInstallStatus {
     param (
         [Parameter(Mandatory)]
         [long]$ExitCode
     )
 
-    $code = ConvertTo-WusaUnsignedCode -ExitCode $ExitCode
+    $code = ConvertTo-WindowsUpdateUnsignedCode -ExitCode $ExitCode
 
     switch ($code) {
         0 { return 'Installed' }              # ERROR_SUCCESS
@@ -254,16 +253,18 @@ function Get-WusaInstallStatus {
     }
 }
 
-function Get-WusaInstallMessage {
+function Get-WindowsUpdateInstallMessage {
     param (
         [Parameter(Mandatory)]
         [string]$Status,
 
         [Parameter(Mandatory)]
-        [long]$ExitCode
+        [long]$ExitCode,
+
+        [string]$Installer = 'wusa.exe'
     )
 
-    $hexCode = '0x{0:X8}' -f (ConvertTo-WusaUnsignedCode -ExitCode $ExitCode)
+    $hexCode = '0x{0:X8}' -f (ConvertTo-WindowsUpdateUnsignedCode -ExitCode $ExitCode)
 
     switch ($Status) {
         'Installed' { return 'Обновление установлено.' }
@@ -271,8 +272,8 @@ function Get-WusaInstallMessage {
         'AlreadyInstalled' { return 'Обновление уже установлено ранее, повторная установка не требуется.' }
         'NotApplicable' { return "Обновление не применимо к целевой ОС, архитектуре или версии ($hexCode)." }
         'Cancelled' { return "Установка отменена ($hexCode)." }
-        'AccessDenied' { return "Отказано в доступе ($hexCode): проверьте членство в локальных администраторах." }
-        default { return "wusa.exe завершился с кодом $ExitCode ($hexCode)." }
+        'AccessDenied' { return "Отказано в доступе ($hexCode): $Installer запущен от имени учетной записи WinRM. Проверьте ее членство в локальной группе Administrators и ограничения WinRM/JEA." }
+        default { return "$Installer завершился с кодом $ExitCode ($hexCode)." }
     }
 }
 
@@ -351,11 +352,40 @@ function Remove-RemoteTempFile {
     Invoke-Command -Session $Session -ScriptBlock {
         param ($Path)
 
-        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $Path -Force -Recurse -ErrorAction SilentlyContinue
     } -ArgumentList $RemotePath -ErrorAction SilentlyContinue | Out-Null
 }
 
-function Invoke-RemoteWusaInstall {
+function Invoke-RemoteCabInstall {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        [string]$RemotePath,
+
+        [ValidateRange(1, 86400)]
+        [int]$TimeoutSeconds = 1800
+    )
+
+    Invoke-Command -Session $Session -ScriptBlock {
+        param ($LocalPackagePath, $TimeoutMs)
+
+        $dismPath = Join-Path $env:SystemRoot 'System32\dism.exe'
+        $arguments = @('/Online', '/Add-Package', "/PackagePath:`"$LocalPackagePath`"", '/Quiet', '/NoRestart')
+
+        $process = Start-Process -FilePath $dismPath -ArgumentList $arguments -PassThru -ErrorAction Stop
+        if (-not $process.WaitForExit($TimeoutMs)) {
+            try { $process.Kill() }
+            catch { Write-Verbose "Не удалось остановить dism.exe: $($_.Exception.Message)" }
+            return [pscustomobject]@{ ExitCode = -1; TimedOut = $true; Installer = 'dism.exe' }
+        }
+
+        return [pscustomobject]@{ ExitCode = [int]$process.ExitCode; TimedOut = $false; Installer = 'dism.exe' }
+    } -ArgumentList $RemotePath, ($TimeoutSeconds * 1000) -ErrorAction Stop
+}
+
+function Invoke-RemoteMsuToCab {
     param (
         [Parameter(Mandatory)]
         $Session,
@@ -364,27 +394,99 @@ function Invoke-RemoteWusaInstall {
         [string]$RemotePath,
 
         [Parameter(Mandatory)]
-        [string]$Mode,
+        [string]$DestinationPath,
+
+        [ValidateRange(1, 86400)]
+        [int]$TimeoutSeconds = 1800
+    )
+
+    Invoke-Command -Session $Session -ScriptBlock {
+        param ($LocalUpdatePath, $DestPath, $TimeoutMs)
+
+        New-Item -Path $DestPath -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        $arguments = @('/extract:"' + $DestPath + '"', "`"$LocalUpdatePath`"")
+
+        $process = Start-Process -FilePath 'wusa.exe' -ArgumentList $arguments -PassThru -ErrorAction Stop
+        if (-not $process.WaitForExit($TimeoutMs)) {
+            try { $process.Kill() }
+            catch { Write-Verbose "Не удалось остановить wusa.exe при распаковке: $($_.Exception.Message)" }
+            return [pscustomobject]@{ ExitCode = -1; TimedOut = $true; Installer = 'wusa.exe (извлечение MSU)' }
+        }
+
+        return [pscustomobject]@{
+            ExitCode = [int]$process.ExitCode
+            TimedOut = $false
+            Installer = 'wusa.exe (извлечение MSU)'
+        }
+    } -ArgumentList $RemotePath, $DestinationPath, ($TimeoutSeconds * 1000) -ErrorAction Stop
+}
+
+function Invoke-RemoteMsuExtractAndCabInstall {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        [string]$RemotePath,
 
         [Parameter(Mandatory)]
         [int]$TimeoutSeconds
     )
 
-    Invoke-Command -Session $Session -ScriptBlock {
-        param ($LocalUpdatePath, $InstallMode, $TimeoutMs)
+    $cabTempPath = Get-RemoteTempPath -Session $Session -FileName (
+        '{0}_extract' -f [System.IO.Path]::GetFileNameWithoutExtension($RemotePath)
+    )
 
-        $arguments = $InstallMode -split '\s+'
-        $arguments += "`"$LocalUpdatePath`""
-
-        $process = Start-Process -FilePath 'wusa.exe' -ArgumentList $arguments -PassThru -ErrorAction Stop
-        if (-not $process.WaitForExit($TimeoutMs)) {
-            try { $process.Kill() }
-            catch { Write-Verbose "Не удалось остановить wusa.exe: $($_.Exception.Message)" }
-            return [pscustomobject]@{ ExitCode = -1; TimedOut = $true }
+    try {
+        $extractResult = Invoke-RemoteMsuToCab -Session $Session -RemotePath $RemotePath `
+            -DestinationPath $cabTempPath -TimeoutSeconds $TimeoutSeconds
+        if ($extractResult.TimedOut -or
+            (ConvertTo-WindowsUpdateUnsignedCode -ExitCode $extractResult.ExitCode) -ne 0) {
+            return $extractResult
         }
 
-        return [pscustomobject]@{ ExitCode = [int]$process.ExitCode; TimedOut = $false }
-    } -ArgumentList $RemotePath, $Mode, ($TimeoutSeconds * 1000) -ErrorAction Stop
+        $cabFiles = @(
+            Invoke-Command -Session $Session -ScriptBlock {
+                param ($DestPath)
+                Get-ChildItem -LiteralPath $DestPath -File -Filter '*.cab' |
+                    Where-Object { $_.Name -notmatch '(?i)^WSUSSCAN\.cab$' } |
+                    Sort-Object @{ Expression = { if ($_.Name -match '(?i)SSU|ServicingStack') { 0 } else { 1 } } }, Name |
+                    Select-Object -ExpandProperty FullName
+            } -ArgumentList $cabTempPath -ErrorAction Stop
+        )
+
+        if ($cabFiles.Count -eq 0) {
+            throw "В распакованном MSU не найдено установочных CAB-файлов: $cabTempPath."
+        }
+
+        $rebootRequired = $false
+        foreach ($cabFile in $cabFiles) {
+            Write-Verbose "Установка CAB через DISM: $cabFile"
+            $cabResult = Invoke-RemoteCabInstall -Session $Session -RemotePath $cabFile `
+                -TimeoutSeconds $TimeoutSeconds
+            if ($cabResult.TimedOut) {
+                return $cabResult
+            }
+
+            $cabExitCode = ConvertTo-WindowsUpdateUnsignedCode -ExitCode $cabResult.ExitCode
+            if ($cabExitCode -eq 3010) {
+                $rebootRequired = $true
+            }
+            elseif ($cabExitCode -ne 0) {
+                return $cabResult
+            }
+        }
+
+        return [pscustomobject]@{
+            ExitCode       = if ($rebootRequired) { 3010 } else { 0 }
+            TimedOut       = $false
+            Installer      = 'dism.exe'
+            UsedCabFallback = $true
+        }
+    }
+    finally {
+        Remove-RemoteTempFile -Session $Session -RemotePath $cabTempPath
+    }
 }
 
 function Test-RemoteHotfixInstalled {
@@ -412,8 +514,6 @@ function Install-WindowsUpdateFileOnRemotePC {
         [Parameter(Mandatory)]
         [string]$UpdatePath,
 
-        [string]$InstallMode = '/quiet /norestart',
-
         [ValidateRange(1, 86400)]
         [int]$TimeoutSeconds = 1800,
 
@@ -430,18 +530,13 @@ function Install-WindowsUpdateFileOnRemotePC {
         return New-UpdateInstallFailure -ComputerName $ComputerName -UpdatePath $UpdatePath -Started $started `
             -Message "Файл обновления не найден или недоступен: $UpdatePath"
     }
-    if ([string]::IsNullOrWhiteSpace($InstallMode) -or $InstallMode.Trim() -notmatch '^[/-]') {
-        return New-UpdateInstallFailure -ComputerName $ComputerName -UpdatePath $UpdatePath -Started $started `
-            -Message "InstallMode должен начинаться с '/' или '-', например '/quiet /norestart'."
-    }
-
-    $mode = $InstallMode.Trim()
     # Имя файла без пути: split по обоим разделителям, чтобы не зависеть от платформы.
     $leafName = ($UpdatePath -split '[\\/]')[-1]
     $updateFileName = '{0}_{1}.msu' -f [guid]::NewGuid().ToString('N'), [System.IO.Path]::GetFileNameWithoutExtension($leafName)
     $session = $null
     $remotePath = $null
     $result = $null
+    $installStarted = $false
 
     Write-Verbose "Копирование $UpdatePath на $ComputerName через сессию PowerShell Remoting."
 
@@ -450,19 +545,28 @@ function Install-WindowsUpdateFileOnRemotePC {
         $remotePath = Get-RemoteTempPath -Session $session -FileName $updateFileName
         Copy-UpdateFileToRemotePC -Session $session -SourcePath $UpdatePath -DestinationPath $remotePath
 
-        $install = Invoke-RemoteWusaInstall -Session $session -RemotePath $remotePath -Mode $mode -TimeoutSeconds $TimeoutSeconds
+        $installStarted = $true
+        $install = Invoke-RemoteMsuExtractAndCabInstall -Session $session -RemotePath $remotePath `
+            -TimeoutSeconds $TimeoutSeconds
+
+        $installerName = if ($install.PSObject.Properties['Installer'] -and $install.Installer) {
+            $install.Installer
+        }
+        else {
+            'wusa.exe'
+        }
 
         if ($install.TimedOut) {
             $result = New-UpdateInstallResult -ComputerName $ComputerName -UpdatePath $UpdatePath `
                 -Status 'Timeout' -ExitCode -1 -Duration ((Get-Date) - $started) `
-                -Message ("Превышен таймаут {0} с: wusa.exe остановлен. Проверьте состояние установки на компьютере вручную." -f $TimeoutSeconds)
+                -Message ("Превышен таймаут {0} с: {1} остановлен. Проверьте состояние установки на компьютере вручную." -f $TimeoutSeconds, $installerName)
         }
         else {
-            $exitCode = [int]$install.ExitCode
-            $status = Get-WusaInstallStatus -ExitCode $exitCode
+            $exitCode = [long]$install.ExitCode
+            $status = Get-WindowsUpdateInstallStatus -ExitCode $exitCode
             $result = New-UpdateInstallResult -ComputerName $ComputerName -UpdatePath $UpdatePath `
                 -Status $status -ExitCode $exitCode -Duration ((Get-Date) - $started) `
-                -Message (Get-WusaInstallMessage -Status $status -ExitCode $exitCode)
+                -Message (Get-WindowsUpdateInstallMessage -Status $status -ExitCode $exitCode -Installer $installerName)
 
             $kb = Get-UpdateKbNumber -Path $UpdatePath
             if (-not $SkipVerification -and $kb -and $status -in @('Installed', 'RebootRequired')) {
@@ -482,8 +586,20 @@ function Install-WindowsUpdateFileOnRemotePC {
         }
     }
     catch {
-        $result = New-UpdateInstallFailure -ComputerName $ComputerName -UpdatePath $UpdatePath -Started $started `
-            -Message $_.Exception.Message
+        $exceptionCode = ConvertTo-WindowsUpdateUnsignedCode -ExitCode $_.Exception.HResult
+        $accessDenied = $exceptionCode -eq 2147942405 -or
+            $_.Exception.Message -match '(?i)\b2147942405\b|0x80070005|0x00000005'
+
+        if ($installStarted -and $accessDenied) {
+            $reportedCode = if ($_.Exception.Message -match '\b2147942405\b') { 2147942405 } else { $_.Exception.HResult }
+            $result = New-UpdateInstallResult -ComputerName $ComputerName -UpdatePath $UpdatePath `
+                -Status 'AccessDenied' -ExitCode $reportedCode -Duration ((Get-Date) - $started) `
+                -Message (Get-WindowsUpdateInstallMessage -Status 'AccessDenied' -ExitCode $reportedCode -Installer 'WUSA/DISM')
+        }
+        else {
+            $result = New-UpdateInstallFailure -ComputerName $ComputerName -UpdatePath $UpdatePath -Started $started `
+                -Message $_.Exception.Message
+        }
     }
     finally {
         if ($session) {
@@ -520,8 +636,6 @@ function Install-WindowsUpdateOnRemotePC {
         [Parameter(Mandatory)]
         [string]$UpdatePath,
 
-        [string]$InstallMode = '/quiet /norestart',
-
         [ValidateRange(1, 86400)]
         [int]$TimeoutSeconds = 1800,
 
@@ -529,7 +643,7 @@ function Install-WindowsUpdateOnRemotePC {
     )
 
     Install-WindowsUpdateFileOnRemotePC -ComputerName $ComputerName -UpdatePath $UpdatePath `
-        -InstallMode $InstallMode -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
+        -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
 }
 
 function Install-WindowsUpdateFromRepositoryOnRemotePC {
@@ -541,8 +655,6 @@ function Install-WindowsUpdateFromRepositoryOnRemotePC {
         [Parameter(Mandatory)]
         [string]$RepositoryPath,
 
-        [string]$InstallMode = '/quiet /norestart',
-
         [ValidateRange(1, 86400)]
         [int]$TimeoutSeconds = 1800,
 
@@ -550,7 +662,7 @@ function Install-WindowsUpdateFromRepositoryOnRemotePC {
     )
 
     Install-WindowsUpdateFileOnRemotePC -ComputerName $ComputerName -UpdatePath $RepositoryPath `
-        -InstallMode $InstallMode -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
+        -TimeoutSeconds $TimeoutSeconds -SkipVerification:$SkipVerification
 }
 
 function Start-WsusAgent {
