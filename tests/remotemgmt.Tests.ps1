@@ -3,6 +3,7 @@
 BeforeAll {
     $modulePath = Join-Path $PSScriptRoot '../remotemgmt.psm1'
     Import-Module -Name $modulePath -Force
+    . (Join-Path $PSScriptRoot '../RemoteMgmt.ScriptHelpers.ps1')
 }
 
 Describe 'remotemgmt module exports' {
@@ -31,6 +32,7 @@ Describe 'remotemgmt module exports' {
             'Enable-WindowsFirewallOnRemotePC'
             'Enable-RemoteRegistryOnRemotePC'
             'Disable-RemoteRegistryOnRemotePC'
+            'Get-RemoteMgmtLog'
         )
 
         $actualFunctions = (Get-Command -Module remotemgmt -CommandType Function).Name
@@ -69,6 +71,12 @@ Describe 'remote operation logging' {
             $entries[3].ComputerName | Should -Be 'offline-pc'
             $entries[3].Parameters.ComputerName | Should -Be 'offline-pc'
             $entries[2].OperationId | Should -Be $entries[3].OperationId
+            $entries[0].Account | Should -Not -BeNullOrEmpty
+            $timestamp = [DateTimeOffset]$entries[0].Timestamp
+            $timestamp.Offset |
+                Should -Be ([TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now))
+            $timestamp.UtcTicks |
+                Should -Be (([DateTimeOffset]$entries[0].TimestampUtc).UtcTicks)
         }
         finally {
             if ($null -eq $originalLogPath) {
@@ -108,6 +116,78 @@ Describe 'remote operation logging' {
                 $env:REMOTEMGMT_LOG_PATH = $originalLogPath
             }
         }
+    }
+
+    It 'writes local timestamps and the executing account from script helpers' {
+        $originalLogPath = $env:REMOTEMGMT_LOG_PATH
+        $env:REMOTEMGMT_LOG_PATH = Join-Path $TestDrive 'script-helper-log.jsonl'
+
+        try {
+            Write-RemoteMgmtScriptLog -OperationId 'script-op' -FunctionName 'Example-Action' -Status Started
+            $entry = Get-Content -LiteralPath $env:REMOTEMGMT_LOG_PATH | ConvertFrom-Json
+
+            $entry.Account | Should -Not -BeNullOrEmpty
+            $timestamp = [DateTimeOffset]$entry.Timestamp
+            $timestamp.Offset |
+                Should -Be ([TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now))
+            $timestamp.UtcTicks |
+                Should -Be (([DateTimeOffset]$entry.TimestampUtc).UtcTicks)
+        }
+        finally {
+            if ($null -eq $originalLogPath) {
+                Remove-Item Env:REMOTEMGMT_LOG_PATH -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:REMOTEMGMT_LOG_PATH = $originalLogPath
+            }
+        }
+    }
+}
+
+Describe 'Get-RemoteMgmtLog' {
+    It 'reads current and legacy entries and applies metadata and time filters' {
+        $path = Join-Path $TestDrive 'reader-log.jsonl'
+        $now = [DateTimeOffset]::Now
+        $entries = @(
+            [pscustomobject]@{
+                Timestamp = $now.AddMinutes(-20).ToString('o')
+                TimestampUtc = $now.AddMinutes(-20).UtcDateTime.ToString('o')
+                Account = 'DOMAIN\alice'
+                Function = 'Get-WinBuild'
+                ComputerName = 'pc01'
+                Status = 'Failed'
+            }
+            [pscustomobject]@{
+                TimestampUtc = $now.AddDays(-1).UtcDateTime.ToString('o')
+                Function = 'Get-WinBuild'
+                ComputerName = 'pc02'
+                Status = 'Succeeded'
+            }
+        )
+        [System.IO.File]::WriteAllLines(
+            $path,
+            @($entries | ForEach-Object { $_ | ConvertTo-Json -Compress }),
+            [System.Text.UTF8Encoding]::new($false)
+        )
+
+        $allEntries = @(Get-RemoteMgmtLog -LogPath $path)
+        $filtered = @(
+            Get-RemoteMgmtLog -LogPath $path -From $now.AddHours(-1) -Status Failed `
+                -FunctionName 'winbuild' -ComputerName 'PC' -Account 'ALICE'
+        )
+
+        $allEntries | Should -HaveCount 2
+        ([DateTimeOffset]$allEntries[1].Timestamp).Offset |
+            Should -Be ([TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now))
+        $filtered | Should -HaveCount 1
+        $filtered[0].ComputerName | Should -Be 'pc01'
+    }
+
+    It 'reports malformed JSON with the source line number' {
+        $path = Join-Path $TestDrive 'invalid-log.jsonl'
+        [System.IO.File]::WriteAllText($path, '{invalid json')
+
+        { Get-RemoteMgmtLog -LogPath $path } | Should -Throw '*line 1*'
     }
 }
 

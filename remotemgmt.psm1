@@ -898,6 +898,30 @@ function Set-ServiceStartupTypeOnRemotePC {
 
 $script:RemoteMgmtLogLock = New-Object object
 
+function Get-RemoteMgmtLogPath {
+    $logPath = $env:REMOTEMGMT_LOG_PATH
+    if ([string]::IsNullOrWhiteSpace($logPath)) {
+        $logRoot = $env:ProgramData
+        if ([string]::IsNullOrWhiteSpace($logRoot)) {
+            $logRoot = [Environment]::GetFolderPath('LocalApplicationData')
+        }
+        if ([string]::IsNullOrWhiteSpace($logRoot)) {
+            $logRoot = $HOME
+        }
+        $logPath = Join-Path (Join-Path $logRoot 'RemoteMgmt') 'remote-mgmt.jsonl'
+    }
+
+    return [System.IO.Path]::GetFullPath($logPath)
+}
+
+function Get-RemoteMgmtCurrentAccount {
+    if ([Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
+        return [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    }
+
+    return [Environment]::UserName
+}
+
 function Write-RemoteMgmtLog {
     param (
         [string]$OperationId,
@@ -911,27 +935,18 @@ function Write-RemoteMgmtLog {
     )
 
     try {
-        $logPath = $env:REMOTEMGMT_LOG_PATH
-        if ([string]::IsNullOrWhiteSpace($logPath)) {
-            $logRoot = $env:ProgramData
-            if ([string]::IsNullOrWhiteSpace($logRoot)) {
-                $logRoot = [Environment]::GetFolderPath('LocalApplicationData')
-            }
-            if ([string]::IsNullOrWhiteSpace($logRoot)) {
-                $logRoot = $HOME
-            }
-            $logPath = Join-Path (Join-Path $logRoot 'RemoteMgmt') 'remote-mgmt.jsonl'
-        }
-
-        $logPath = [System.IO.Path]::GetFullPath($logPath)
+        $logPath = Get-RemoteMgmtLogPath
         $logDirectory = [System.IO.Path]::GetDirectoryName($logPath)
         if ([string]::IsNullOrWhiteSpace($logDirectory)) {
             $logDirectory = [Environment]::CurrentDirectory
         }
         [System.IO.Directory]::CreateDirectory($logDirectory) | Out-Null
 
+        $timestamp = [DateTimeOffset]::Now
         $entry = [ordered]@{
-            TimestampUtc = [DateTime]::UtcNow.ToString('o')
+            Timestamp    = $timestamp.ToString('o')
+            TimestampUtc = $timestamp.UtcDateTime.ToString('o')
+            Account      = Get-RemoteMgmtCurrentAccount
             OperationId  = $OperationId
             Function     = $FunctionName
             ComputerName = $ComputerName
@@ -958,6 +973,121 @@ function Write-RemoteMgmtLog {
         Write-Warning "Не удалось записать журнал remote-mgmt: $_"
     }
 }
+
+function Get-RemoteMgmtLog {
+    [CmdletBinding()]
+    param (
+        [string]$LogPath,
+
+        [DateTimeOffset]$From,
+
+        [DateTimeOffset]$To,
+
+        [ValidateSet('Started', 'Succeeded', 'Failed')]
+        [string[]]$Status,
+
+        [string]$FunctionName,
+
+        [string]$ComputerName,
+
+        [string]$Account
+    )
+
+    if ($From -and $To -and $From -gt $To) {
+        throw 'The -From value must not be later than -To.'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($LogPath)) {
+        $LogPath = Get-RemoteMgmtLogPath
+    }
+    else {
+        $LogPath = [System.IO.Path]::GetFullPath($LogPath)
+    }
+
+    if (-not [System.IO.File]::Exists($LogPath)) {
+        throw "RemoteMgmt log file was not found: $LogPath"
+    }
+
+    $reader = [System.IO.StreamReader]::new($LogPath)
+    $lineNumber = 0
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            $lineNumber++
+            if ([string]::IsNullOrWhiteSpace($line)) {
+                continue
+            }
+
+            try {
+                $entry = ConvertFrom-Json -InputObject $line -ErrorAction Stop
+            }
+            catch {
+                throw "Invalid JSON in RemoteMgmt log '$LogPath' at line $lineNumber`: $($_.Exception.Message)"
+            }
+
+            $timestampText = if ($entry.PSObject.Properties['Timestamp'] -and $entry.Timestamp) {
+                $entry.Timestamp
+            }
+            elseif ($entry.PSObject.Properties['TimestampUtc']) {
+                $entry.TimestampUtc
+            }
+            else {
+                $null
+            }
+            if ([string]::IsNullOrWhiteSpace([string]$timestampText)) {
+                throw "RemoteMgmt log entry at line $lineNumber has no Timestamp or TimestampUtc."
+            }
+
+            try {
+                if ($timestampText -is [DateTime]) {
+                    $timestamp = [DateTimeOffset]$timestampText
+                }
+                elseif ($timestampText -is [DateTimeOffset]) {
+                    $timestamp = $timestampText
+                }
+                else {
+                    $timestamp = [DateTimeOffset]::Parse(
+                        [string]$timestampText,
+                        [System.Globalization.CultureInfo]::InvariantCulture,
+                        [System.Globalization.DateTimeStyles]::RoundtripKind
+                    )
+                }
+            }
+            catch {
+                throw "Invalid timestamp in RemoteMgmt log '$LogPath' at line $lineNumber`: $($_.Exception.Message)"
+            }
+
+            $entry | Add-Member -NotePropertyName Timestamp -NotePropertyValue $timestamp.ToLocalTime().ToString('o') -Force
+            if ($From -and $timestamp -lt $From) {
+                continue
+            }
+            if ($To -and $timestamp -gt $To) {
+                continue
+            }
+            $entryStatus = if ($entry.PSObject.Properties['Status']) { [string]$entry.Status } else { '' }
+            $entryFunction = if ($entry.PSObject.Properties['Function']) { [string]$entry.Function } else { '' }
+            $entryComputer = if ($entry.PSObject.Properties['ComputerName']) { [string]$entry.ComputerName } else { '' }
+            $entryAccount = if ($entry.PSObject.Properties['Account']) { [string]$entry.Account } else { '' }
+            if ($Status -and $Status -notcontains $entryStatus) {
+                continue
+            }
+            if ($FunctionName -and $entryFunction.IndexOf($FunctionName, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                continue
+            }
+            if ($ComputerName -and $entryComputer.IndexOf($ComputerName, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                continue
+            }
+            if ($Account -and $entryAccount.IndexOf($Account, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                continue
+            }
+
+            $entry
+        }
+    }
+    finally {
+        $reader.Dispose()
+    }
+}
+
 function Repair-Winrm {
     param (
         [string]$ComputerName
@@ -1120,4 +1250,5 @@ function $functionName {
     Invoke-Expression $wrapperDefinition
 }
 
-Export-ModuleMember -Function $publicFunctions
+$moduleExports = $publicFunctions + 'Get-RemoteMgmtLog'
+Export-ModuleMember -Function $moduleExports
