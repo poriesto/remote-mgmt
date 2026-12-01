@@ -25,7 +25,7 @@
 ## Ключевые функции модуля
 
 - `Remove-AppOnRemotePC`
-- `Find-KB-onRemotePC`
+- `Find-KBOnRemotePC`
 - `Get-InstalledWindowsUpdate`
 - `Install-WindowsUpdateOnRemotePC`
 - `Install-MsiOnRemotePC`

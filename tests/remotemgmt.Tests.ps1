@@ -17,7 +17,7 @@ Describe 'remotemgmt module exports' {
             'Install-WindowsUpdateOnRemotePC'
             'Start-WsusAgent'
             'Install-MsiOnRemotePC'
-            'Find-KB-onRemotePC'
+            'Find-KBOnRemotePC'
             'Remove-AppOnRemotePC'
             'Get-AppFromRemotePC'
             'Disable-ServiceOnRemotePC'
@@ -590,13 +590,13 @@ Describe 'Install-MsiOnRemotePC' {
     }
 }
 
-Describe 'Find-KB-onRemotePC' {
+Describe 'Find-KBOnRemotePC' {
     It 'returns the matching hotfix information' {
         Mock -ModuleName remotemgmt Invoke-Command {
             [pscustomobject]@{ HotFixID = 'KB123456'; InstalledOn = [datetime]'2026-01-01' }
         }
 
-        $result = Find-KB-onRemotePC -ComputerName 'pc01' -KB 'KB123456'
+        $result = Find-KBOnRemotePC -ComputerName 'pc01' -KB 'KB123456'
 
         $result.HotFixID | Should -Be 'KB123456'
         $result.InstalledOn | Should -Be ([datetime]'2026-01-01')
@@ -606,7 +606,7 @@ Describe 'Find-KB-onRemotePC' {
     It 'returns false when the remote hotfix query fails' {
         Mock -ModuleName remotemgmt Invoke-Command { throw 'hotfix not found' }
 
-        $result = Find-KB-onRemotePC -ComputerName 'pc01' -KB 'KB123456'
+        $result = Find-KBOnRemotePC -ComputerName 'pc01' -KB 'KB123456'
 
         $result | Should -Be $false
     }

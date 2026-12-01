@@ -6,7 +6,7 @@
     Вызовы публичных функций журналируются вместе с параметрами и результатом выполнения.
     
     Remove-AppOnRemotePC - удаляет приложение на удаленном компьютере
-    Find-KB-onRemotePC - ищет установленный KB на удаленном компьютере
+    Find-KBOnRemotePC - ищет установленный KB на удаленном компьютере
     Get-InstalledWindowsUpdate - получает названия пакетов обновлений, подходящих под заданные фильтры
     Install-WindowsUpdateOnRemotePC - копирует MSU на удаленный компьютер, распаковывает его и устанавливает CAB через DISM,
         возвращая структурированный результат установки (Status, ExitCode, NeedsReboot, Verified)
@@ -38,7 +38,7 @@
 .FUNCTIONS
     Copy-ToRemotePC, Get-LocalAdmin, Get-LocalFile, Start-RemoteProgram, Get-WinBuild, Get-InstalledWindowsUpdate,
     Install-WindowsUpdateOnRemotePC, Install-MsiOnRemotePC,
-    Find-KB-onRemotePC, Remove-AppOnRemotePC, Get-AppFromRemotePC, Start-WsusAgent, Disable-ServiceOnRemotePC,
+    Find-KBOnRemotePC, Remove-AppOnRemotePC, Get-AppFromRemotePC, Start-WsusAgent, Disable-ServiceOnRemotePC,
     Start-ServiceOnRemotePC, Enable-ServiceOnRemotePC, Set-ServiceStartupTypeOnRemotePC,
     Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC
 #>
@@ -715,7 +715,7 @@ function Install-MsiOnRemotePC {
     }
 }
 
-function Find-KB-onRemotePC
+function Find-KBOnRemotePC
 {
 param(
     [string] $ComputerName,
@@ -1049,7 +1049,7 @@ $publicFunctions = @(
     'Install-WindowsUpdateOnRemotePC'
     'Start-WsusAgent'
     'Install-MsiOnRemotePC'
-    'Find-KB-onRemotePC'
+    'Find-KBOnRemotePC'
     'Remove-AppOnRemotePC'
     'Get-AppFromRemotePC'
     'Disable-ServiceOnRemotePC'
