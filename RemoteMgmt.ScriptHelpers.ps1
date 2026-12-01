@@ -16,6 +16,14 @@ function Get-RemoteMgmtLogPath {
     return [System.IO.Path]::GetFullPath($logPath)
 }
 
+function Get-RemoteMgmtScriptLogAccount {
+    if ([Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
+        return [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    }
+
+    return [Environment]::UserName
+}
+
 function Write-RemoteMgmtScriptLog {
     param (
         [Parameter(Mandatory)]
@@ -41,8 +49,11 @@ function Write-RemoteMgmtScriptLog {
             [System.IO.Directory]::CreateDirectory($logDirectory) | Out-Null
         }
 
+        $timestamp = [DateTimeOffset]::Now
         $entry = [ordered]@{
-            TimestampUtc = [DateTime]::UtcNow.ToString('o')
+            Timestamp    = $timestamp.ToString('o')
+            TimestampUtc = $timestamp.UtcDateTime.ToString('o')
+            Account      = Get-RemoteMgmtScriptLogAccount
             OperationId  = $OperationId
             Function     = $FunctionName
             ComputerName = $ComputerName

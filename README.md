@@ -175,16 +175,26 @@ Import-Module ActiveDirectory
 
 ## Журнал операций
 
-Все публичные функции модуля записывают JSON Lines-журнал: начало операции и её итог (`Succeeded` или `Failed`), UTC-время, имя функции, целевой компьютер, параметры вызова и идентификатор операции. Аргументы, которые могут содержать секреты (например `ArgumentList` или `MsiArgs`), в журнале заменяются на `[REDACTED]`. Неудачные вызовы, в том числе недоступные компьютеры, можно выбрать для последующей обработки:
+Все публичные функции модуля и пакетные сценарии записывают JSON Lines-журнал: начало операции и её итог (`Succeeded` или `Failed`), локальное время ISO 8601 со смещением часового пояса (`Timestamp`), учетную запись процесса (`Account`), имя функции, целевой компьютер, параметры вызова и идентификатор операции. Поле `TimestampUtc` сохранено для совместимости. Аргументы, которые могут содержать секреты (например `ArgumentList` или `MsiArgs`), в журнале заменяются на `[REDACTED]`.
+
+Для чтения журнала из CLI импортируйте модуль и используйте `Get-RemoteMgmtLog`. Команда поддерживает фильтры по периоду (`-From`, `-To`), статусу (`-Status`), действию (`-FunctionName`), компьютеру (`-ComputerName`) и учетной записи (`-Account`); текстовые фильтры могут быть частью значения:
 
 ```powershell
-Get-Content "$env:ProgramData\RemoteMgmt\remote-mgmt.jsonl" |
-    ForEach-Object { ConvertFrom-Json $_ } |
-    Where-Object Status -eq 'Failed' |
-    Select-Object TimestampUtc, ComputerName, Function, OperationId, Message
+Import-Module .\remotemgmt.psm1
+Get-RemoteMgmtLog -From (Get-Date).AddDays(-7) -Status Failed -ComputerName PC01 |
+    Select-Object Timestamp, Account, ComputerName, Function, Status, OperationId, Message |
+    Format-Table -AutoSize
+
+Get-RemoteMgmtLog -LogPath 'C:\Logs\remote-mgmt.jsonl' -Account 'DOMAIN\ivanov'
 ```
 
-По умолчанию журнал хранится в `%ProgramData%\RemoteMgmt\remote-mgmt.jsonl`. Чтобы указать другой путь, задайте переменную окружения `REMOTEMGMT_LOG_PATH` до запуска команд модуля. При ошибке записи журналирования функция выдаёт предупреждение; сама операция при этом продолжается.
+Для просмотра с фильтрами и обновлением списка запустите в Windows отдельный GUI:
+
+```powershell
+.\view-remote-mgmt-log-gui.ps1
+```
+
+Просмотрщик показывает локальное время, учетную запись, действие, компьютер, статус, сообщение и идентификатор операции; старые записи без `Timestamp` или `Account` также читаются. По умолчанию журнал хранится в `%ProgramData%\RemoteMgmt\remote-mgmt.jsonl`. Чтобы указать другой путь, задайте переменную окружения `REMOTEMGMT_LOG_PATH` до запуска команд модуля или выберите файл в GUI. При ошибке записи журналирования функция выдаёт предупреждение; сама операция при этом продолжается.
 
 ## Назначение проекта
 
