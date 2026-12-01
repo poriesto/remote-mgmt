@@ -576,6 +576,7 @@ foreach ($functionName in @(
         'Test-RemoteServicingInstallEvent',
         'Wait-RemoteServicingInstallEvent',
         'Get-UpdateFileForWindowsRelease',
+        'Get-UpdateKbNumber',
         'Invoke-ComputerUpdate'
     )) {
     $functionDefinition = (Get-Item "Function:\$functionName").Definition
