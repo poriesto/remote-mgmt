@@ -14,6 +14,7 @@
     Start-WsusAgent - инициирует поиск обновлений через клиент Windows Update на удаленном компьютере
     Get-WinBuild - получает версию сборки Windows на удаленном компьютере
     Copy-ToRemotePC - копирует файл на удаленный компьютер
+    Copy-ToRemotePCWithSession - копирует файл на удаленный компьютер через сессию PowerShell Remoting
     Get-LocalAdmin - получает список локальных администраторов на удаленном компьютере
     Get-LocalFile - получает сведения о версии указанного файла на удаленном компьютере
     Start-RemoteProgram - запускает программу на удаленном компьютере
@@ -36,7 +37,7 @@
     Дата: 2026-10-08
 
 .FUNCTIONS
-    Copy-ToRemotePC, Get-LocalAdmin, Get-LocalFile, Start-RemoteProgram, Get-WinBuild, Get-InstalledWindowsUpdate,
+    Copy-ToRemotePC, Copy-ToRemotePCWithSession, Get-LocalAdmin, Get-LocalFile, Start-RemoteProgram, Get-WinBuild, Get-InstalledWindowsUpdate,
     Install-WindowsUpdateOnRemotePC, Install-MsiOnRemotePC,
     Find-KBOnRemotePC, Remove-AppOnRemotePC, Get-AppFromRemotePC, Start-WsusAgent, Disable-ServiceOnRemotePC,
     Start-ServiceOnRemotePC, Enable-ServiceOnRemotePC, Set-ServiceStartupTypeOnRemotePC,
@@ -57,6 +58,33 @@ function Copy-ToRemotePC {
     }
     catch {
         Write-Warning "Ошибка при обработке АРМ  $ComputerName :  $_ "
+        return $false
+    }
+}
+
+function Copy-ToRemotePCWithSession {
+    param (
+        [Parameter(Mandatory)]
+        [string]$ComputerName,
+
+        [Parameter(Mandatory)]
+        [string]$SourcePath,
+
+        [Parameter(Mandatory)]
+        [string]$RemotePath
+    )
+
+    try {
+        $session = New-PSSession -ComputerName $ComputerName -ErrorAction Stop
+        Copy-Item -Path $SourcePath -Destination $RemotePath -ToSession $session -Force -ErrorAction Stop
+        Remove-PSSession -Session $session -ErrorAction SilentlyContinue
+        return $true
+    }
+    catch {
+        Write-Warning "Ошибка при обработке АРМ  $ComputerName :  $_ "
+        if ($session) {
+            Remove-PSSession -Session $session -ErrorAction SilentlyContinue
+        }
         return $false
     }
 }
@@ -1171,6 +1199,7 @@ function Disable-RemoteRegistryOnRemotePC {
 
 $publicFunctions = @(
     'Copy-ToRemotePC'
+    'Copy-ToRemotePCWithSession'
     'Get-LocalAdmin'
     'Get-LocalFile'
     'Start-RemoteProgram'

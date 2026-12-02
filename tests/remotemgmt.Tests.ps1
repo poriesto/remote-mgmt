@@ -10,6 +10,7 @@ Describe 'remotemgmt module exports' {
     It 'exports all documented public management functions' {
         $expectedFunctions = @(
             'Copy-ToRemotePC'
+            'Copy-ToRemotePCWithSession'
             'Get-LocalAdmin'
             'Get-LocalFile'
             'Start-RemoteProgram'
@@ -500,6 +501,36 @@ Describe 'Copy-ToRemotePC' {
         $result = Copy-ToRemotePC -ComputerName 'pc01' -SourcePath 'C:\missing.msi' -RemotePath 'C$\Temp\missing.msi'
 
         $result | Should -Be $false
+    }
+}
+
+Describe 'Copy-ToRemotePCWithSession' {
+    It 'uses a PSSession for copying and closes it after the operation' {
+        $module = Get-Module -Name remotemgmt
+        $definition = & $module {
+            $script:RemoteMgmtImplementations['Copy-ToRemotePCWithSession'].Ast.Extent.Text
+        }
+
+        $definition | Should -Match 'New-PSSession'
+        $definition | Should -Match 'Copy-Item'
+        $definition | Should -Match '-ToSession \$session'
+        $definition | Should -Match 'Remove-PSSession'
+    }
+
+    It 'creates the session with the requested computer name' {
+        Mock -ModuleName remotemgmt New-PSSession { throw 'no session' }
+        Mock -ModuleName remotemgmt Copy-Item {}
+        Mock -ModuleName remotemgmt Remove-PSSession {}
+
+        $result = Copy-ToRemotePCWithSession -ComputerName 'offline-pc' `
+            -SourcePath 'C:\build\app.msi' -RemotePath 'C:\Temp\app.msi'
+
+        $result | Should -Be $false
+        Should -Invoke -CommandName New-PSSession -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $ComputerName -eq 'offline-pc'
+        }
+        Should -Invoke -CommandName Copy-Item -ModuleName remotemgmt -Times 0 -Exactly
+        Should -Invoke -CommandName Remove-PSSession -ModuleName remotemgmt -Times 0 -Exactly
     }
 }
 

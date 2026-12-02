@@ -32,6 +32,7 @@
 - `Start-WsusAgent`
 - `Get-WinBuild`
 - `Copy-ToRemotePC`
+- `Copy-ToRemotePCWithSession`
 - `Get-LocalAdmin`
 - `Get-LocalFile`
 - `Start-RemoteProgram`
@@ -74,6 +75,7 @@ Import-Module ./remotemgmt.psm1
 Get-WinBuild -ComputerName PC01
 Get-LocalAdmin -ComputerName PC01
 Copy-ToRemotePC -ComputerName PC01 -SourcePath "C:\Temp\setup.msi" -RemotePath "C$\Temp"
+Copy-ToRemotePCWithSession -ComputerName PC01 -SourcePath "C:\Temp\setup.msi" -RemotePath "C:\Temp"
 Start-ServiceOnRemotePC -ComputerName PC01 -ServiceName "wuauserv"
 Start-WsusAgent -ComputerName PC01
 $result = Install-WindowsUpdateOnRemotePC -ComputerName PC01 -UpdatePath "C:\Updates\windows-update.msu"
