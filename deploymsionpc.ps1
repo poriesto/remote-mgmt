@@ -152,7 +152,8 @@ Write-Host 'Choose method to deploy the MSI package:'
 Write-Host '1. Deploy to specific computers'
 Write-Host '2. Deploy to computers in a specific AD group'
 Write-Host '3. Deploy to all computers in AD'
-$choicePCdep = Read-Host 'Enter your choice (1, 2, or 3)'
+Write-Host '4. Read from a text file containing computer names (one per line)'
+$choicePCdep = Read-Host 'Enter your choice (1, 2, 3, or 4)'
 Write-Host "You selected option $choicePCdep"
 Write-Host 'Please provide the path to the MSI package you want to deploy (e.g., C:\path\to\your\package.msi):'
 $msiPath = Read-Host 'Enter the full path to the MSI package'
@@ -217,6 +218,19 @@ switch ($choicePCdep) {
         }
         Write-Host "Found $($computerNames.Count) computers in Active Directory."
     }
+    4 {
+        Write-Host 'You selected to read computer names from a text file.'
+        $filePath = Read-Host 'Enter the path to the text file containing computer names'
+        if (-not (Test-Path $filePath)) {
+            $message = "File not found: $filePath"
+            Write-Host $message
+            Write-MsiResultLog -ComputerName '' -Status Failed -Message $message -MsiPath $msiPath
+            exit
+        }
+        $computerNames = @(Get-Content -LiteralPath $filePath |
+            ForEach-Object { $_.Trim() } |
+            Where-Object { $_ -ne '' })
+    }
     Default {
         $message = "Invalid deployment method selected: $choicePCdep"
         Write-Host $message
@@ -225,7 +239,7 @@ switch ($choicePCdep) {
     }
 }
 
-if ($choicePCdep -in @('1', '2', '3') -and $computerNames.Count -gt 0) {
+if ($choicePCdep -in @('1', '2', '3', '4') -and $computerNames.Count -gt 0) {
     Write-Host "Компьютеров к обработке: $($computerNames.Count); одновременно: $ThrottleLimit" -ForegroundColor Yellow
     $runspaceInitialState = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
     $functionDefinition = (Get-Item 'Function:\Deploy-MsiToRemoteComputer').Definition
