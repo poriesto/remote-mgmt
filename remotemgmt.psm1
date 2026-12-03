@@ -4,7 +4,7 @@
 .DESCRIPTION
     Модуль предоставляет функции для управления компьютерами и серверами в доменной инфраструктуре Active Directory:
     Вызовы публичных функций журналируются вместе с параметрами и результатом выполнения.
-    
+
     Remove-AppOnRemotePC - удаляет приложение на удаленном компьютере
     Find-KBOnRemotePC - ищет установленный KB на удаленном компьютере
     Get-InstalledWindowsUpdate - получает названия пакетов обновлений, подходящих под заданные фильтры
@@ -17,6 +17,7 @@
     Copy-ToRemotePCWithSession - копирует файл на удаленный компьютер через сессию PowerShell Remoting
     Get-LocalAdmin - получает список локальных администраторов на удаленном компьютере
     Get-LocalFile - получает сведения о версии указанного файла на удаленном компьютере
+    Get-EventLogRemotePC - получает события из журнала событий на удаленном компьютере
     Start-RemoteProgram - запускает программу на удаленном компьютере
     Get-AppFromRemotePC - получает название и версию указанного приложения на удаленном компьютере
     Disable-ServiceOnRemotePC - отключает службу на удаленном компьютере
@@ -41,7 +42,7 @@
     Install-WindowsUpdateOnRemotePC, Install-MsiOnRemotePC,
     Find-KBOnRemotePC, Remove-AppOnRemotePC, Get-AppFromRemotePC, Start-WsusAgent, Disable-ServiceOnRemotePC,
     Start-ServiceOnRemotePC, Enable-ServiceOnRemotePC, Set-ServiceStartupTypeOnRemotePC,
-    Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC
+    Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC, Get-EventLogRemotePC
 #>
 
 . (Join-Path $PSScriptRoot 'RemoteMgmt.ScriptHelpers.ps1')
@@ -95,15 +96,15 @@ function Get-LocalAdmin{
     )
     try{
         # Проверяем доступность компьютера
-        if (Test-Connection -ComputerName $ComputerName -Count 1 -Quiet) 
+        if (Test-Connection -ComputerName $ComputerName -Count 1 -Quiet)
         {
             # Выполнение действия на удаленном АРМ
             $response = Invoke-Command -ComputerName $ComputerName -ScriptBlock{
                 Get-LocalGroupMember -Group 'Administrators'
             } -ErrorAction Stop
             return $response
-        } 
-        else 
+        }
+        else
         {
             Write-Warning "Компьютер $ComputerName недоступен"
             return $false
@@ -114,7 +115,27 @@ function Get-LocalAdmin{
         Write-Warning "Ошибка при обработке компьютера $ComputerName : $_"
         return $false
     }
-} 
+}
+function Get-EventLogRemotePC {
+    param(
+        [string] $ComputerName,
+        [string] $Logname = "Application",
+        [ValidateRange(1, 1000)]
+        [int]$MaxEvents = 24
+    )
+    try{
+        $response = Get-WinEvent -ComputerName $ComputerName `
+            -FilterHashtable @{LogName=$Logname} `
+            -MaxEvents $MaxEvents `
+            -ErrorAction Stop |
+            Select-Object Message, Id, TimeCreated
+        return $response
+    }
+    catch{
+        Write-Warning "Ошибка при обработке компьютера $ComputerName : $_"
+        return $false
+    }
+}
 
 function Get-LocalFile{
     param(
@@ -751,7 +772,7 @@ param(
 )
     try{
         $kbinfo = Invoke-Command -ComputerName $ComputerName -ScriptBlock{
-            Get-HotFix -id $using:kb | Select-Object HotFixID,InstalledOn 
+            Get-HotFix -id $using:kb | Select-Object HotFixID,InstalledOn
         }
         return $kbinfo
     }
@@ -761,29 +782,29 @@ param(
     }
 }
 
-function Remove-AppOnRemotePC 
+function Remove-AppOnRemotePC
 {
     param (
         [string]$ComputerName,
         [string]$App
     )
-    try 
+    try
     {
         # Проверяем доступность компьютера
-        if (Test-Connection -ComputerName $ComputerName -Count 1 -Quiet) 
+        if (Test-Connection -ComputerName $ComputerName -Count 1 -Quiet)
         {
             # Удаляем указанный пакет на удаленном компьютере
             Invoke-Command -ComputerName $ComputerName -ScriptBlock {
                 Get-Package -Name $Using:App | Uninstall-Package
             } -ErrorAction Stop
             return $true
-        } else 
+        } else
         {
             Write-Warning "Компьютер $ComputerName недоступен"
             return $false
         }
-    } 
-    catch 
+    }
+    catch
     {
         Write-Warning "Ошибка при обработке компьютера $ComputerName : $_"
         return $false
@@ -795,23 +816,23 @@ param (
         [string]$ComputerName,
         [string]$App
     )
-    try 
+    try
     {
         # Проверяем доступность компьютера
-        if (Test-Connection -ComputerName $ComputerName -Count 1 -Quiet) 
+        if (Test-Connection -ComputerName $ComputerName -Count 1 -Quiet)
         {
             # Выполнение действия на удаленном АРМ
             $appInfo = Invoke-Command -ComputerName $ComputerName -ScriptBlock{
                 Get-Package -Name $Using:App | Select-Object Name,Version
             } -ErrorAction Stop
             return $appInfo
-        } 
-        else 
+        }
+        else
         {
             Write-Warning "Компьютер $ComputerName недоступен"
             return $false
         }
-    } catch 
+    } catch
     {
         Write-Warning "Ошибка при обработке компьютера $ComputerName : $_"
         return $false
@@ -1204,6 +1225,7 @@ $publicFunctions = @(
     'Get-LocalFile'
     'Start-RemoteProgram'
     'Get-WinBuild'
+    'Get-EventLogRemotePC'
     'Get-InstalledWindowsUpdate'
     'Install-WindowsUpdateOnRemotePC'
     'Start-WsusAgent'

@@ -1,3 +1,4 @@
 Set-WindowsUpdate.ps1
 unsloth-tmp/
 .DS_Store
+check-ps.sh

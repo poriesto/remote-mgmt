@@ -21,6 +21,8 @@
 - инициирование поиска обновлений через клиент Windows Update на удалённом компьютере.
 - настройка WinRM и удалённого реестра;
 - включение и отключение брандмауэра Windows на удалённых компьютерах.
+- пакетные сценарии для массовой установки MSU-обновлений, развёртывания MSI и удаления DNS-записей.
+- получение журналов событий с удалённых компьютеров.
 
 ## Ключевые функции модуля
 
@@ -37,6 +39,7 @@
 - `Get-LocalFile`
 - `Start-RemoteProgram`
 - `Get-AppFromRemotePC`
+- `Get-EventLogRemotePC`
 - `Disable-ServiceOnRemotePC`
 - `Start-ServiceOnRemotePC`
 - `Enable-ServiceOnRemotePC`

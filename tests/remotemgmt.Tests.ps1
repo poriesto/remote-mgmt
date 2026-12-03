@@ -15,6 +15,7 @@ Describe 'remotemgmt module exports' {
             'Get-LocalFile'
             'Start-RemoteProgram'
             'Get-WinBuild'
+            'Get-EventLogRemotePC'
             'Get-InstalledWindowsUpdate'
             'Install-WindowsUpdateOnRemotePC'
             'Start-WsusAgent'
