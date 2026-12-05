@@ -1,3 +1,30 @@
+<#
+.SYNOPSIS
+    Retrieves logs from multiple computers based on a specified log name and date range.
+
+.DESCRIPTION
+    The script reads a list of computer names from a file, retrieves logs from each computer based on the specified log name and date range, and saves the logs to a specified directory. The script can be
+.PARAMETER  ComputerListFile
+    Specifies the path to the file containing a list of computer names.
+.PARAMETER Logname
+    Specifies the name of the log to retrieve. The default value is "Application".
+.PARAMETER DateShift
+    Specifies the number of hours to shift the start time. The default value is 0.
+.PARAMETER ThrottleLimit
+    Specifies the maximum number of concurrent jobs to run. The default value is 5.
+.PARAMETER LogPath
+    Specifies the path where the logs will be saved. The default value is the current script directory.
+
+.EXAMPLE
+    .\Get-Logs.ps1 -ComputerListFile "C:\Computers.txt" -Logname "System" -DateShift 24 -ThrottleLimit 10 -LogPath "C:\Logs"
+
+.NOTES
+    Author: Aleksandr Savgirya
+    Date: 2026-12-04
+    Version: 1.0
+#>
+#Requires -Version 7.0
+
 [CmdletBinding()]
 param (
     [Parameter(Mandatory = $true)]
