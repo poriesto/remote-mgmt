@@ -20,6 +20,7 @@ Describe 'remotemgmt module exports' {
             'Install-WindowsUpdateOnRemotePC'
             'Start-WsusAgent'
             'Install-MsiOnRemotePC'
+            'Install-ExeOnRemotePC'
             'Find-KBOnRemotePC'
             'Remove-AppOnRemotePC'
             'Get-AppFromRemotePC'
@@ -699,6 +700,87 @@ Describe 'Install-MsiOnRemotePC' {
         Should -Invoke -CommandName Test-Connection -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
             $ComputerName -eq 'pc01' -and $Quiet -eq $true
         }
+    }
+}
+
+Describe 'Install-ExeOnRemotePC' {
+    It 'copies and runs the EXE installer and returns its exit code' {
+        $exePath = Join-Path $TestDrive 'setup.exe'
+        Set-Content -LiteralPath $exePath -Value 'test'
+        Mock -ModuleName remotemgmt Open-RemoteSession { 'session' }
+        Mock -ModuleName remotemgmt Get-RemoteTempPath { 'C:\Windows\Temp\setup-guid.exe' }
+        Mock -ModuleName remotemgmt Copy-UpdateFileToRemotePC {}
+        Mock -ModuleName remotemgmt Invoke-RemoteExeInstaller { [pscustomobject]@{ ExitCode = 0 } }
+        Mock -ModuleName remotemgmt Remove-RemoteExeInstaller {}
+        Mock -ModuleName remotemgmt Close-RemoteSession {}
+
+        $result = Install-ExeOnRemotePC -ComputerName 'pc01' -ExePath $exePath `
+            -ExeArgs '/quiet /norestart' -TimeoutSeconds 600
+
+        $result.Status | Should -Be 'Installed'
+        $result.Success | Should -BeTrue
+        $result.ExitCode | Should -Be 0
+        Should -Invoke -CommandName Open-RemoteSession -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $ComputerName -eq 'pc01'
+        }
+        Should -Invoke -CommandName Copy-UpdateFileToRemotePC -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $SourcePath -eq $exePath -and
+            $DestinationPath -eq 'C:\Windows\Temp\setup-guid.exe'
+        }
+        Should -Invoke -CommandName Invoke-RemoteExeInstaller -ModuleName remotemgmt -Times 1 -Exactly -ParameterFilter {
+            $RemotePath -eq 'C:\Windows\Temp\setup-guid.exe' -and
+            $ExeArgs -eq '/quiet /norestart' -and
+            $TimeoutSeconds -eq 600
+        }
+        Should -Invoke -CommandName Remove-RemoteExeInstaller -ModuleName remotemgmt -Times 1 -Exactly
+        Should -Invoke -CommandName Close-RemoteSession -ModuleName remotemgmt -Times 1 -Exactly
+    }
+
+    It 'reports installer failure when the EXE returns an unsuccessful exit code' {
+        $exePath = Join-Path $TestDrive 'failed-setup.exe'
+        Set-Content -LiteralPath $exePath -Value 'test'
+        Mock -ModuleName remotemgmt Open-RemoteSession { 'session' }
+        Mock -ModuleName remotemgmt Get-RemoteTempPath { 'C:\Windows\Temp\failed-setup-guid.exe' }
+        Mock -ModuleName remotemgmt Copy-UpdateFileToRemotePC {}
+        Mock -ModuleName remotemgmt Invoke-RemoteExeInstaller { [pscustomobject]@{ ExitCode = 5 } }
+        Mock -ModuleName remotemgmt Remove-RemoteExeInstaller {}
+        Mock -ModuleName remotemgmt Close-RemoteSession {}
+
+        $result = Install-ExeOnRemotePC -ComputerName 'pc01' -ExePath $exePath
+
+        $result.Status | Should -Be 'Failed'
+        $result.Success | Should -BeFalse
+        $result.ExitCode | Should -Be 5
+    }
+
+    It 'runs the remote EXE installer with a bounded wait and cleans it up' {
+        $module = Get-Module -Name remotemgmt
+        $installerDefinition = & $module {
+            $script:RemoteMgmtImplementations['Install-ExeOnRemotePC'].Ast.Extent.Text
+        }
+        $remoteInstallerDefinition = & $module {
+            (Get-Command Invoke-RemoteExeInstaller -CommandType Function).ScriptBlock.Ast.Extent.Text
+        }
+        $cleanupDefinition = & $module {
+            (Get-Command Remove-RemoteExeInstaller -CommandType Function).ScriptBlock.Ast.Extent.Text
+        }
+
+        $installerDefinition | Should -Match 'Invoke-RemoteExeInstaller'
+        $remoteInstallerDefinition | Should -Match 'Start-Process'
+        $remoteInstallerDefinition | Should -Match 'WaitForExit'
+        $remoteInstallerDefinition | Should -Match 'Timeout'
+        $cleanupDefinition | Should -Match 'Remove-Item'
+        $cleanupDefinition | Should -Match 'ErrorAction Stop'
+    }
+
+    It 'does not open a remote session when the local installer is missing' {
+        Mock -ModuleName remotemgmt Open-RemoteSession {}
+
+        $result = Install-ExeOnRemotePC -ComputerName 'pc01' -ExePath (Join-Path $TestDrive 'missing.exe')
+
+        $result.Status | Should -Be 'Failed'
+        $result.Success | Should -BeFalse
+        Should -Invoke -CommandName Open-RemoteSession -ModuleName remotemgmt -Times 0 -Exactly
     }
 }
 

@@ -10,6 +10,7 @@
 
 - удалённая установка и удаление приложений;
 - установка MSI-пакетов на удалённый компьютер;
+- пакетная установка EXE-пакетов с локального компьютера;
 - установка автономных MSU-обновлений с локального компьютера или из доступного ему сетевого хранилища;
 - просмотр подходящих под заданные фильтры пакетов обновлений и поиск установленного патча KB;
 - запуск и управление службами на удалённых машинах;
@@ -31,6 +32,7 @@
 - `Get-InstalledWindowsUpdate`
 - `Install-WindowsUpdateOnRemotePC`
 - `Install-MsiOnRemotePC`
+- `Install-ExeOnRemotePC`
 - `Start-WsusAgent`
 - `Get-WinBuild`
 - `Copy-ToRemotePC`
@@ -87,6 +89,9 @@ $result.Success    # $true для Installed, RebootRequired и AlreadyInstalled
 $result.ExitCode   # код возврата DISM (или expand.exe при ошибке распаковки MSU)
 $result.Verified   # $true/$false/$null — найден ли KB через Get-HotFix
 Install-MsiOnRemotePC -ComputerName PC01 -MsiPath "C:\Packages\app.msi" -MsiArgs "/quiet"
+$result = Install-ExeOnRemotePC -ComputerName PC01 -ExePath "C:\Packages\setup.exe" -ExeArgs "/quiet /norestart"
+$result.Status       # Installed, RebootRequired или Failed
+$result.ExitCode     # код завершения установщика
 Repair-Winrm -ComputerName PC01
 Disable-WindowsFirewallOnRemotePC -ComputerName PC01
 Enable-WindowsFirewallOnRemotePC -ComputerName PC01
@@ -101,6 +106,18 @@ Disable-RemoteRegistryOnRemotePC -ComputerName PC01
 В журнале операций фиксируется итог вызова: для неуспешной установки в `Message` попадают `Status` и причина, для успешной — `Succeeded`.
 
 `Install-MsiOnRemotePC` устанавливает MSI, который уже лежит на целевом компьютере: `-MsiPath` — полный путь на целевой машине, `-MsiArgs` — дополнительные ключи `msiexec`, `-TimeoutSeconds` — предельное время ожидания (по умолчанию 1800 секунд). Функция проверяет доступность компьютера и возвращает `$true`/`$false`; коды `3010` и `1641` считаются успешной установкой с предупреждением о необходимой перезагрузке. Доставить файл на целевую машину можно заранее через `Copy-ToRemotePC`.
+
+## Установка EXE-пакетов
+
+`Install-ExeOnRemotePC` и сценарий `deployexeonpc.ps1` копируют локальный EXE-файл на целевые компьютеры через PowerShell Remoting, запускают установщик с указанными аргументами, ждут завершения и удаляют временный файл. Сценарию передайте либо `-ComputerName`, либо UTF-8-файл со списком компьютеров (`-ComputerListFile`):
+
+```powershell
+.\deployexeonpc.ps1 -ExePath C:\Packages\setup.exe -ExeArgs '/quiet /norestart' -ComputerName PC01,PC02
+.\deployexeonpc.ps1 -ExePath C:\Packages\setup.exe -ExeArgs '/S' -ComputerListFile .\computers.txt -ResultPath .\install-results.csv
+.\deployexeonpc.ps1 -ExePath C:\Packages\setup.exe -ComputerName PC01 -WhatIf
+```
+
+Ключи тихой установки зависят от производителя; укажите их в `-ExeArgs` (например, `/quiet`, `/S` или другие поддерживаемые установщиком). Таймаут ожидания по умолчанию — 1800 секунд, его можно изменить через `-TimeoutSeconds`. Возвращаемый объект содержит компьютер, статус, код завершения и признак перезагрузки. Коды `0`, `3010` и `1641` считаются успешными; `3010`/`1641` отмечаются как требующие перезагрузки. Сценарий поддерживает `-WhatIf`, необязательный JSONL-журнал `-LogPath` и CSV-отчёт `-ResultPath`.
 
 ## Создание пользователя Active Directory
 

@@ -11,6 +11,7 @@
     Install-WindowsUpdateOnRemotePC - копирует MSU на удаленный компьютер, распаковывает его и устанавливает CAB через DISM,
         возвращая структурированный результат установки (Status, ExitCode, NeedsReboot, Verified)
     Install-MsiOnRemotePC - устанавливает MSI пакет на удаленном компьютере
+    Install-ExeOnRemotePC - копирует и устанавливает EXE-пакет на удаленном компьютере
     Start-WsusAgent - инициирует поиск обновлений через клиент Windows Update на удаленном компьютере
     Get-WinBuild - получает версию сборки Windows на удаленном компьютере
     Copy-ToRemotePC - копирует файл на удаленный компьютер
@@ -39,7 +40,7 @@
 
 .FUNCTIONS
     Copy-ToRemotePC, Copy-ToRemotePCWithSession, Get-LocalAdmin, Get-LocalFile, Start-RemoteProgram, Get-WinBuild, Get-InstalledWindowsUpdate,
-    Install-WindowsUpdateOnRemotePC, Install-MsiOnRemotePC,
+    Install-WindowsUpdateOnRemotePC, Install-MsiOnRemotePC, Install-ExeOnRemotePC,
     Find-KBOnRemotePC, Remove-AppOnRemotePC, Get-AppFromRemotePC, Start-WsusAgent, Disable-ServiceOnRemotePC,
     Start-ServiceOnRemotePC, Enable-ServiceOnRemotePC, Set-ServiceStartupTypeOnRemotePC,
     Get-ServiceStartupTypeOnRemotePC, Get-ServiceStatusOnRemotePC, Get-EventLogRemotePC
@@ -389,6 +390,66 @@ function Remove-RemoteTempFile {
 
         Remove-Item -LiteralPath $Path -Force -Recurse -ErrorAction SilentlyContinue
     } -ArgumentList $RemotePath -ErrorAction SilentlyContinue | Out-Null
+}
+
+function Invoke-RemoteExeInstaller {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        [string]$RemotePath,
+
+        [string]$ExeArgs = '',
+
+        [ValidateRange(1, 86400)]
+        [int]$TimeoutSeconds = 1800
+    )
+
+    Invoke-Command -Session $Session -ArgumentList $RemotePath, $ExeArgs, $TimeoutSeconds -ScriptBlock {
+        param ($PathToExe, $Arguments, $Timeout)
+
+        if (-not (Test-Path -LiteralPath $PathToExe -PathType Leaf)) {
+            throw "EXE-установщик не найден на компьютере: $PathToExe"
+        }
+
+        $startProcessParameters = @{
+            FilePath    = $PathToExe
+            PassThru    = $true
+            ErrorAction = 'Stop'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($Arguments)) {
+            $startProcessParameters.ArgumentList = $Arguments
+        }
+
+        $process = Start-Process @startProcessParameters
+        if (-not $process.WaitForExit($Timeout * 1000)) {
+            try { $process.Kill() }
+            catch { Write-Verbose "Не удалось остановить установщик: $($_.Exception.Message)" }
+            throw "Установка EXE превысила таймаут $Timeout секунд"
+        }
+
+        [pscustomobject]@{
+            ExitCode = $process.ExitCode
+        }
+    } -ErrorAction Stop
+}
+
+function Remove-RemoteExeInstaller {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        [string]$RemotePath
+    )
+
+    Invoke-Command -Session $Session -ArgumentList $RemotePath -ScriptBlock {
+        param ($PathToExe)
+        if (Test-Path -LiteralPath $PathToExe -PathType Leaf) {
+            Remove-Item -LiteralPath $PathToExe -Force -ErrorAction Stop
+        }
+    } -ErrorAction Stop
 }
 
 function Invoke-RemoteCabInstall {
@@ -761,6 +822,96 @@ function Install-MsiOnRemotePC {
     catch {
         Write-Warning "Ошибка при установке MSI на компьютере $ComputerName из файла $MsiPath : $($_.Exception.Message)"
         return $false
+    }
+}
+
+function Install-ExeOnRemotePC {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$ComputerName,
+
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$ExePath,
+
+        [string]$ExeArgs = '',
+
+        [ValidateRange(1, 86400)]
+        [int]$TimeoutSeconds = 1800
+    )
+
+    $session = $null
+    $remoteExePath = $null
+    $processResult = $null
+    $operationError = $null
+    $cleanupError = $null
+    $localExePath = $null
+
+    try {
+        $localExePath = (Resolve-Path -LiteralPath $ExePath -ErrorAction Stop).Path
+        if (-not (Test-Path -LiteralPath $localExePath -PathType Leaf) -or
+            [System.IO.Path]::GetExtension($localExePath) -ine '.exe') {
+            throw "Укажите существующий EXE-файл установщика: $ExePath"
+        }
+
+        $session = Open-RemoteSession -ComputerName $ComputerName
+        $remoteExeName = '{0}-{1}.exe' -f `
+            [System.IO.Path]::GetFileNameWithoutExtension($localExePath), [Guid]::NewGuid().ToString('N')
+        $remoteExePath = Get-RemoteTempPath -Session $session -FileName $remoteExeName
+        Copy-UpdateFileToRemotePC -Session $session -SourcePath $localExePath -DestinationPath $remoteExePath
+        $processResult = Invoke-RemoteExeInstaller -Session $session -RemotePath $remoteExePath `
+            -ExeArgs $ExeArgs -TimeoutSeconds $TimeoutSeconds
+    }
+    catch {
+        $operationError = $_.Exception.Message
+    }
+    finally {
+        if ($null -ne $session) {
+            if (-not [string]::IsNullOrWhiteSpace($remoteExePath)) {
+                try {
+                    Remove-RemoteExeInstaller -Session $session -RemotePath $remoteExePath
+                }
+                catch {
+                    $cleanupError = $_.Exception.Message
+                }
+            }
+
+            Close-RemoteSession -Session $session
+        }
+    }
+
+    $exitCode = if ($null -ne $processResult) { $processResult.ExitCode } else { $null }
+    $isSuccess = $null -ne $exitCode -and $exitCode -in @(0, 3010, 1641) -and
+        [string]::IsNullOrWhiteSpace($operationError) -and
+        [string]::IsNullOrWhiteSpace($cleanupError)
+    $needsReboot = $exitCode -in @(3010, 1641)
+    $status = if ($isSuccess -and $needsReboot) { 'RebootRequired' } elseif ($isSuccess) { 'Installed' } else { 'Failed' }
+    $message = if (-not [string]::IsNullOrWhiteSpace($operationError)) {
+        $operationError
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($cleanupError)) {
+        "Установщик завершился, но не удалось удалить временный файл $remoteExePath. Ошибка: $cleanupError"
+    }
+    elseif (-not $isSuccess) {
+        "Установщик завершился с кодом $exitCode."
+    }
+    elseif ($needsReboot) {
+        "Программа установлена на $ComputerName; требуется перезагрузка."
+    }
+    else {
+        "Программа успешно установлена на $ComputerName."
+    }
+
+    [pscustomobject]@{
+        ComputerName = $ComputerName
+        ExePath      = $localExePath
+        Status       = $status
+        Success      = $isSuccess
+        ExitCode     = $exitCode
+        NeedsReboot  = $needsReboot
+        Message      = $message
     }
 }
 
@@ -1230,6 +1381,7 @@ $publicFunctions = @(
     'Install-WindowsUpdateOnRemotePC'
     'Start-WsusAgent'
     'Install-MsiOnRemotePC'
+    'Install-ExeOnRemotePC'
     'Find-KBOnRemotePC'
     'Remove-AppOnRemotePC'
     'Get-AppFromRemotePC'
