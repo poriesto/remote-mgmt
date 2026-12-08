@@ -88,9 +88,13 @@ function New-ADUserPassword {
         [ValidateRange(15, 256)]
         [int]$Length = 15,
         [bool]$IncludeLowercase = $true,
+        [string]$LowercasePool = 'abcdefghijklmnopqrstuvwxyz',
         [bool]$IncludeUppercase = $true,
+        [string]$UppercasePool = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
         [bool]$IncludeDigits = $true,
+        [string]$DigitsPool = '0123456789',
         [bool]$IncludeSpecialCharacters = $true,
+        [string]$SpecialCharactersPool = '!@#$%^&*()-_=+[]{};:,.?',
         [ValidateRange(0, 9)]
         [int]$MinimumDigitValue = 0,
         [ValidateRange(0, 9)]
@@ -103,6 +107,51 @@ function New-ADUserPassword {
 
     if (-not ($IncludeLowercase -or $IncludeUppercase -or $IncludeDigits -or $IncludeSpecialCharacters)) {
         throw 'Выберите хотя бы один тип символов для пароля.'
+    }
+
+    $characterPoolDefinitions = @(
+        @{
+            Enabled = $IncludeLowercase
+            Name    = 'строчных букв'
+            Value   = $LowercasePool
+            Pattern = '\A[a-z]+\z'
+            Error   = 'должен содержать только строчные латинские буквы'
+        }
+        @{
+            Enabled = $IncludeUppercase
+            Name    = 'заглавных букв'
+            Value   = $UppercasePool
+            Pattern = '\A[A-Z]+\z'
+            Error   = 'должен содержать только заглавные латинские буквы'
+        }
+        @{
+            Enabled = $IncludeDigits
+            Name    = 'цифр'
+            Value   = $DigitsPool
+            Pattern = '\A[0-9]+\z'
+            Error   = 'должен содержать только цифры'
+        }
+        @{
+            Enabled = $IncludeSpecialCharacters
+            Name    = 'спецсимволов'
+            Value   = $SpecialCharactersPool
+            Pattern = '\A[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]+\z'
+            Error   = 'должен содержать только печатные спецсимволы без букв, цифр и пробелов'
+        }
+    )
+    foreach ($poolDefinition in $characterPoolDefinitions) {
+        if (-not $poolDefinition.Enabled) {
+            continue
+        }
+        if ([string]::IsNullOrEmpty($poolDefinition.Value)) {
+            throw "Пул $($poolDefinition.Name) не может быть пустым."
+        }
+        if ($poolDefinition.Value.Length -gt 256) {
+            throw "Пул $($poolDefinition.Name) не может содержать более 256 символов."
+        }
+        if ($poolDefinition.Value -cnotmatch $poolDefinition.Pattern) {
+            throw "Пул $($poolDefinition.Name) $($poolDefinition.Error)."
+        }
     }
 
     if ($IncludeDigits) {
@@ -119,18 +168,28 @@ function New-ADUserPassword {
 
     $nonDigitCharacterSets = [System.Collections.Generic.List[string]]::new()
     if ($IncludeLowercase) {
-        $nonDigitCharacterSets.Add('abcdefghijklmnopqrstuvwxyz')
+        $nonDigitCharacterSets.Add($LowercasePool)
     }
     if ($IncludeUppercase) {
-        $nonDigitCharacterSets.Add('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+        $nonDigitCharacterSets.Add($UppercasePool)
     }
     if ($IncludeSpecialCharacters) {
-        $nonDigitCharacterSets.Add('!@#$%^&*()-_=+[]{};:,.?')
+        $nonDigitCharacterSets.Add($SpecialCharactersPool)
     }
     $nonDigitCharacters = $nonDigitCharacterSets -join ''
     $requiredNonDigitCount = $nonDigitCharacterSets.Count
     $digitCharacters = if ($IncludeDigits) {
-        '0123456789'.Substring($MinimumDigitValue, $MaximumDigitValue - $MinimumDigitValue + 1)
+        $allowedDigitValues = '0123456789'.Substring($MinimumDigitValue, $MaximumDigitValue - $MinimumDigitValue + 1)
+        $selectedDigits = [System.Text.StringBuilder]::new()
+        foreach ($digit in $DigitsPool.ToCharArray()) {
+            if ($allowedDigitValues.Contains([string]$digit)) {
+                [void]$selectedDigits.Append($digit)
+            }
+        }
+        if ($selectedDigits.Length -eq 0) {
+            throw 'Пул цифр не содержит значений из выбранного диапазона.'
+        }
+        $selectedDigits.ToString()
     }
     else {
         ''

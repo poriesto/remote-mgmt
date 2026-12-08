@@ -23,7 +23,7 @@ Describe 'New-ADUserProvisioningData' {
         $result.Email | Should -Be 'ivanov.i@ckbm.ru'
         $result.Company | Should -Be 'ЦКБМ'
         $result.EmployeeType | Should -Be 'Основные'
-        $result.Path | Should -Be 'OU=New Object,OU=Domain Object,DC=atom,DC=local'
+        $result.Path | Should -Be 'OU=New Object,OU=Domain Objects,DC=atom,DC=local'
     }
 
     It 'omits an empty middle name from the full and given names' {
@@ -92,6 +92,44 @@ Describe 'New-ADUserPassword' {
         $password | Should -Match '^[A-Z3-6]+$'
         $digitCount = ([regex]::Matches($password, '[0-9]')).Count
         $digitCount | Should -BeIn @(4, 5, 6, 7)
+    }
+
+    It 'uses the configured character pools for each enabled class' {
+        $password = New-ADUserPassword `
+            -Length 20 `
+            -LowercasePool 'xy' `
+            -UppercasePool 'QW' `
+            -DigitsPool '37' `
+            -SpecialCharactersPool '!?' `
+            -MinimumDigitValue 0 `
+            -MaximumDigitValue 9 `
+            -MinimumDigitCount 2 `
+            -MaximumDigitCount 2
+
+        $password.Length | Should -Be 20
+        $password | Should -Match '^[xyQW37!?]+$'
+        $password | Should -Match '[xy]'
+        $password | Should -Match '[QW]'
+        $password | Should -Match '[!?]'
+        ([regex]::Matches($password, '[37]')).Count | Should -Be 2
+    }
+
+    It 'rejects an empty pool for an enabled character class' {
+        {
+            New-ADUserPassword -LowercasePool ''
+        } | Should -Throw '*Пул строчных букв не может быть пустым*'
+    }
+
+    It 'rejects characters that do not belong to their configured class' {
+        {
+            New-ADUserPassword -UppercasePool 'Ab'
+        } | Should -Throw '*Пул заглавных букв должен содержать только заглавные латинские буквы*'
+    }
+
+    It 'rejects a digit pool that does not overlap the selected digit range' {
+        {
+            New-ADUserPassword -DigitsPool '37' -MinimumDigitValue 4 -MaximumDigitValue 6
+        } | Should -Throw '*Пул цифр не содержит значений из выбранного диапазона*'
     }
 
     It 'generates only the selected digits when digits are the only enabled class' {
