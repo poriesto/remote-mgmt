@@ -82,7 +82,7 @@ foreach ($field in $fieldDefinitions) {
 $passwordOptions = [System.Windows.Forms.GroupBox]::new()
 $passwordOptions.Text = 'Настройки пароля'
 $passwordOptions.Location = [System.Drawing.Point]::new(18, 310)
-$passwordOptions.Size = [System.Drawing.Size]::new(610, 190)
+$passwordOptions.Size = [System.Drawing.Size]::new(610, 200)
 $form.Controls.Add($passwordOptions)
 
 $passwordOptionsCheckBoxes = @{}
@@ -111,46 +111,69 @@ $passwordLengthInput.Maximum = 256
 $passwordLengthInput.Value = 15
 $passwordOptions.Controls.Add($passwordLengthInput)
 
-$passwordOptions.Controls.Add((New-ADUserLabel -Text 'Значения цифр:' -X 18 -Y 84 -Width 180))
+$passwordOptions.Controls.Add((New-ADUserLabel -Text 'Диапазон цифр:' -X 244 -Y 54 -Width 105))
 $minimumDigitValueInput = [System.Windows.Forms.NumericUpDown]::new()
-$minimumDigitValueInput.Location = [System.Drawing.Point]::new(205, 85)
-$minimumDigitValueInput.Size = [System.Drawing.Size]::new(55, 26)
+$minimumDigitValueInput.Location = [System.Drawing.Point]::new(350, 55)
+$minimumDigitValueInput.Size = [System.Drawing.Size]::new(45, 26)
 $minimumDigitValueInput.Minimum = 0
 $minimumDigitValueInput.Maximum = 9
 $minimumDigitValueInput.Value = 0
 $passwordOptions.Controls.Add($minimumDigitValueInput)
-$passwordOptions.Controls.Add((New-ADUserLabel -Text '—' -X 267 -Y 84 -Width 20))
+$passwordOptions.Controls.Add((New-ADUserLabel -Text '—' -X 399 -Y 54 -Width 20))
 $maximumDigitValueInput = [System.Windows.Forms.NumericUpDown]::new()
-$maximumDigitValueInput.Location = [System.Drawing.Point]::new(290, 85)
-$maximumDigitValueInput.Size = [System.Drawing.Size]::new(55, 26)
+$maximumDigitValueInput.Location = [System.Drawing.Point]::new(425, 55)
+$maximumDigitValueInput.Size = [System.Drawing.Size]::new(45, 26)
 $maximumDigitValueInput.Minimum = 0
 $maximumDigitValueInput.Maximum = 9
 $maximumDigitValueInput.Value = 9
 $passwordOptions.Controls.Add($maximumDigitValueInput)
 
-$passwordOptions.Controls.Add((New-ADUserLabel -Text 'Количество цифр:' -X 18 -Y 116 -Width 180))
+$passwordOptions.Controls.Add((New-ADUserLabel -Text 'Количество цифр:' -X 18 -Y 84 -Width 180))
 $minimumDigitCountInput = [System.Windows.Forms.NumericUpDown]::new()
-$minimumDigitCountInput.Location = [System.Drawing.Point]::new(205, 117)
+$minimumDigitCountInput.Location = [System.Drawing.Point]::new(205, 85)
 $minimumDigitCountInput.Size = [System.Drawing.Size]::new(55, 26)
 $minimumDigitCountInput.Minimum = 1
 $minimumDigitCountInput.Maximum = 256
 $minimumDigitCountInput.Value = 1
 $passwordOptions.Controls.Add($minimumDigitCountInput)
-$passwordOptions.Controls.Add((New-ADUserLabel -Text '—' -X 267 -Y 116 -Width 20))
+$passwordOptions.Controls.Add((New-ADUserLabel -Text '—' -X 267 -Y 84 -Width 20))
 $maximumDigitCountInput = [System.Windows.Forms.NumericUpDown]::new()
-$maximumDigitCountInput.Location = [System.Drawing.Point]::new(290, 117)
+$maximumDigitCountInput.Location = [System.Drawing.Point]::new(290, 85)
 $maximumDigitCountInput.Size = [System.Drawing.Size]::new(55, 26)
 $maximumDigitCountInput.Minimum = 1
 $maximumDigitCountInput.Maximum = 256
 $maximumDigitCountInput.Value = 12
 $passwordOptions.Controls.Add($maximumDigitCountInput)
 
+$passwordCharacterSetInputs = @{}
+$passwordCharacterSetDefinitions = @(
+    @{ Key = 'IncludeLowercase'; Label = 'Строчные:'; Characters = 'abcdefghijklmnopqrstuvwxyz'; LabelX = 18; InputX = 98; Y = 116; Width = 180 }
+    @{ Key = 'IncludeUppercase'; Label = 'Заглавные:'; Characters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'; LabelX = 294; InputX = 386; Y = 116; Width = 204 }
+    @{ Key = 'IncludeDigits'; Label = 'Цифры:'; Characters = '0123456789'; LabelX = 18; InputX = 98; Y = 148; Width = 180 }
+    @{ Key = 'IncludeSpecialCharacters'; Label = 'Спецсимволы:'; Characters = '!@#$%^&*()-_=+[]{};:,.?'; LabelX = 294; InputX = 386; Y = 148; Width = 204 }
+)
+foreach ($definition in $passwordCharacterSetDefinitions) {
+    $passwordOptions.Controls.Add((New-ADUserLabel -Text $definition.Label -X $definition.LabelX -Y $definition.Y -Width ($definition.InputX - $definition.LabelX - 6)))
+    $characterSetInput = [System.Windows.Forms.TextBox]::new()
+    $characterSetInput.Location = [System.Drawing.Point]::new($definition.InputX, ($definition.Y + 1))
+    $characterSetInput.Size = [System.Drawing.Size]::new($definition.Width, 26)
+    $characterSetInput.MaxLength = 256
+    $characterSetInput.Text = $definition.Characters
+    $passwordOptions.Controls.Add($characterSetInput)
+    $passwordCharacterSetInputs[$definition.Key] = $characterSetInput
+}
+
 $updatePasswordOptionAvailability = {
-    $digitsEnabled = $passwordOptionsCheckBoxes.IncludeDigits.Checked
-    $minimumDigitValueInput.Enabled = $digitsEnabled
-    $maximumDigitValueInput.Enabled = $digitsEnabled
-    $minimumDigitCountInput.Enabled = $digitsEnabled
-    $maximumDigitCountInput.Enabled = $digitsEnabled
+    foreach ($key in $passwordOptionsCheckBoxes.Keys) {
+        $categoryEnabled = $passwordOptionsCheckBoxes[$key].Checked
+        $passwordCharacterSetInputs[$key].Enabled = $categoryEnabled
+        if ($key -eq 'IncludeDigits') {
+            $minimumDigitValueInput.Enabled = $categoryEnabled
+            $maximumDigitValueInput.Enabled = $categoryEnabled
+            $minimumDigitCountInput.Enabled = $categoryEnabled
+            $maximumDigitCountInput.Enabled = $categoryEnabled
+        }
+    }
 
     $maximumDigitCountInput.Maximum = $passwordLengthInput.Value
     if ($maximumDigitCountInput.Value -gt $maximumDigitCountInput.Maximum) {
@@ -161,25 +184,27 @@ $updatePasswordOptionAvailability = {
         $minimumDigitCountInput.Value = $minimumDigitCountInput.Maximum
     }
 }
-$passwordOptionsCheckBoxes.IncludeDigits.Add_CheckedChanged($updatePasswordOptionAvailability)
+foreach ($checkBox in $passwordOptionsCheckBoxes.Values) {
+    $checkBox.Add_CheckedChanged($updatePasswordOptionAvailability)
+}
 $passwordLengthInput.Add_ValueChanged($updatePasswordOptionAvailability)
 $maximumDigitCountInput.Add_ValueChanged($updatePasswordOptionAvailability)
 $updatePasswordOptionAvailability.Invoke()
 
-$destinationLabel = New-ADUserLabel -Text 'Организация: ЦКБМ; тип: Основные; группа: role_Domain_User' -X 18 -Y 510 -Width 610
+$destinationLabel = New-ADUserLabel -Text 'Организация: ЦКБМ; тип: Основные; группа: role_Domain_User' -X 18 -Y 520 -Width 610
 $destinationLabel.Size = [System.Drawing.Size]::new(610, 28)
 $form.Controls.Add($destinationLabel)
-$ouLabel = New-ADUserLabel -Text 'OU=New Object,OU=Domain Object,DC=atom,DC=local' -X 18 -Y 539 -Width 610
+$ouLabel = New-ADUserLabel -Text 'OU=New Object,OU=Domain Object,DC=atom,DC=local' -X 18 -Y 549 -Width 610
 $ouLabel.Size = [System.Drawing.Size]::new(610, 28)
 $form.Controls.Add($ouLabel)
 
 $createButton = [System.Windows.Forms.Button]::new()
 $createButton.Text = 'Создать пользователя'
-$createButton.Location = [System.Drawing.Point]::new(205, 580)
+$createButton.Location = [System.Drawing.Point]::new(205, 590)
 $createButton.Size = [System.Drawing.Size]::new(190, 36)
 $form.Controls.Add($createButton)
 
-$statusLabel = New-ADUserLabel -Text 'Готово к созданию учетной записи.' -X 18 -Y 630 -Width 610
+$statusLabel = New-ADUserLabel -Text 'Готово к созданию учетной записи.' -X 18 -Y 640 -Width 610
 $statusLabel.Size = [System.Drawing.Size]::new(610, 55)
 $statusLabel.Anchor = 'Top, Left, Right'
 $form.Controls.Add($statusLabel)
@@ -208,6 +233,10 @@ $createButton.Add_Click({
                 -IncludeSpecialCharacters $passwordOptionsCheckBoxes.IncludeSpecialCharacters.Checked `
                 -MinimumDigitValue ([int]$minimumDigitValueInput.Value) `
                 -MaximumDigitValue ([int]$maximumDigitValueInput.Value) `
+                -LowercaseCharacters $passwordCharacterSetInputs.IncludeLowercase.Text `
+                -UppercaseCharacters $passwordCharacterSetInputs.IncludeUppercase.Text `
+                -DigitCharacters $passwordCharacterSetInputs.IncludeDigits.Text `
+                -SpecialCharacters $passwordCharacterSetInputs.IncludeSpecialCharacters.Text `
                 -MinimumDigitCount ([int]$minimumDigitCountInput.Value) `
                 -MaximumDigitCount ([int]$maximumDigitCountInput.Value)
 

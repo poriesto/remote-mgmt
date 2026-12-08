@@ -83,6 +83,7 @@ Describe 'New-ADUserPassword' {
             -IncludeUppercase $true `
             -IncludeDigits $true `
             -IncludeSpecialCharacters $false `
+            -DigitCharacters '3456' `
             -MinimumDigitValue 3 `
             -MaximumDigitValue 6 `
             -MinimumDigitCount 4 `
@@ -100,13 +101,31 @@ Describe 'New-ADUserPassword' {
             -IncludeUppercase $false `
             -IncludeDigits $true `
             -IncludeSpecialCharacters $false `
-            -MinimumDigitValue 2 `
-            -MaximumDigitValue 4 `
+            -DigitCharacters '234' `
             -MinimumDigitCount 1 `
             -MaximumDigitCount 15
 
         $password.Length | Should -Be 15
         $password | Should -Match '^[2-4]{15}$'
+    }
+
+    It 'uses custom character sets for every selected class' {
+        $password = New-ADUserPassword `
+            -Length 20 `
+            -LowercaseCharacters 'abc' `
+            -UppercaseCharacters 'XYZ' `
+            -DigitCharacters '024' `
+            -SpecialCharacters '!?' `
+            -MinimumDigitCount 2 `
+            -MaximumDigitCount 4
+
+        $password.Length | Should -Be 20
+        $password | Should -Match '^[abcXYZ024!?]+$'
+        $password | Should -Match '[abc]'
+        $password | Should -Match '[XYZ]'
+        $password | Should -Match '[!?]'
+        $digitCount = ([regex]::Matches($password, '[0-9]')).Count
+        $digitCount | Should -BeIn @(2, 3, 4)
     }
 
     It 'rejects configurations without any enabled character class' {
@@ -125,10 +144,34 @@ Describe 'New-ADUserPassword' {
         } | Should -Throw '*Длина пароля недостаточна*'
     }
 
-    It 'rejects a digit-value range where the start exceeds the end' {
+    It 'rejects characters that do not belong to their configured class' {
+        {
+            New-ADUserPassword -DigitCharacters 'a3'
+        } | Should -Throw '*не относящиеся к выбранному типу*'
+    }
+
+    It 'rejects a digit set with no values in the selected range' {
+        {
+            New-ADUserPassword -DigitCharacters '012' -MinimumDigitValue 5 -MaximumDigitValue 9
+        } | Should -Throw '*не содержит значений из выбранного диапазона*'
+    }
+
+    It 'rejects a digit range where the start exceeds the end' {
         {
             New-ADUserPassword -MinimumDigitValue 8 -MaximumDigitValue 3
         } | Should -Throw '*Начало диапазона цифр*'
+    }
+
+    It 'rejects duplicate characters within a configured set' {
+        {
+            New-ADUserPassword -LowercaseCharacters 'aabc'
+        } | Should -Throw '*повторяющиеся символы*'
+    }
+
+    It 'rejects an empty enabled character set' {
+        {
+            New-ADUserPassword -LowercaseCharacters ''
+        } | Should -Throw '*не может быть пустым*'
     }
 }
 

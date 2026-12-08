@@ -82,6 +82,50 @@ function Get-ADUserRandomIndex {
     return [int]$bytes[0] % $Maximum
 }
 
+function Assert-ADUserPasswordCharacterSet {
+    param (
+        [Parameter(Mandatory)]
+        [string]$Name,
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string]$Characters,
+        [Parameter(Mandatory)]
+        [ValidateSet('Lowercase', 'Uppercase', 'Digits', 'Special')]
+        [string]$CharacterClass
+    )
+
+    if ([string]::IsNullOrEmpty($Characters)) {
+        throw "Набор символов «$Name» не может быть пустым."
+    }
+    if ($Characters.Length -gt 256) {
+        throw "Набор символов «$Name» не может содержать более 256 символов."
+    }
+
+    $seenCharacters = [System.Collections.Generic.HashSet[char]]::new()
+    foreach ($character in $Characters.ToCharArray()) {
+        $characterCode = [int]$character
+        $isAllowed = switch ($CharacterClass) {
+            'Lowercase' { $characterCode -ge 97 -and $characterCode -le 122 }
+            'Uppercase' { $characterCode -ge 65 -and $characterCode -le 90 }
+            'Digits' { $characterCode -ge 48 -and $characterCode -le 57 }
+            'Special' {
+                $characterCode -ge 33 -and $characterCode -le 126 -and
+                -not (
+                    ($characterCode -ge 48 -and $characterCode -le 57) -or
+                    ($characterCode -ge 65 -and $characterCode -le 90) -or
+                    ($characterCode -ge 97 -and $characterCode -le 122)
+                )
+            }
+        }
+        if (-not $isAllowed) {
+            throw "Набор символов «$Name» содержит символы, не относящиеся к выбранному типу."
+        }
+        if (-not $seenCharacters.Add($character)) {
+            throw "Набор символов «$Name» не должен содержать повторяющиеся символы."
+        }
+    }
+}
+
 function New-ADUserPassword {
     [CmdletBinding()]
     param (
@@ -95,6 +139,10 @@ function New-ADUserPassword {
         [int]$MinimumDigitValue = 0,
         [ValidateRange(0, 9)]
         [int]$MaximumDigitValue = 9,
+        [string]$LowercaseCharacters = 'abcdefghijklmnopqrstuvwxyz',
+        [string]$UppercaseCharacters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+        [string]$DigitCharacters = '0123456789',
+        [string]$SpecialCharacters = '!@#$%^&*()-_=+[]{};:,.?',
         [ValidateRange(0, 256)]
         [int]$MinimumDigitCount = 1,
         [ValidateRange(0, 256)]
@@ -119,21 +167,33 @@ function New-ADUserPassword {
 
     $nonDigitCharacterSets = [System.Collections.Generic.List[string]]::new()
     if ($IncludeLowercase) {
-        $nonDigitCharacterSets.Add('abcdefghijklmnopqrstuvwxyz')
+        Assert-ADUserPasswordCharacterSet -Name 'строчные буквы' -Characters $LowercaseCharacters -CharacterClass Lowercase
+        $nonDigitCharacterSets.Add($LowercaseCharacters)
     }
     if ($IncludeUppercase) {
-        $nonDigitCharacterSets.Add('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+        Assert-ADUserPasswordCharacterSet -Name 'заглавные буквы' -Characters $UppercaseCharacters -CharacterClass Uppercase
+        $nonDigitCharacterSets.Add($UppercaseCharacters)
     }
     if ($IncludeSpecialCharacters) {
-        $nonDigitCharacterSets.Add('!@#$%^&*()-_=+[]{};:,.?')
+        Assert-ADUserPasswordCharacterSet -Name 'спецсимволы' -Characters $SpecialCharacters -CharacterClass Special
+        $nonDigitCharacterSets.Add($SpecialCharacters)
     }
     $nonDigitCharacters = $nonDigitCharacterSets -join ''
     $requiredNonDigitCount = $nonDigitCharacterSets.Count
-    $digitCharacters = if ($IncludeDigits) {
-        '0123456789'.Substring($MinimumDigitValue, $MaximumDigitValue - $MinimumDigitValue + 1)
-    }
-    else {
-        ''
+    $effectiveDigitCharacters = ''
+    if ($IncludeDigits) {
+        Assert-ADUserPasswordCharacterSet -Name 'цифры' -Characters $DigitCharacters -CharacterClass Digits
+        $allowedDigitCharacters = '0123456789'.Substring($MinimumDigitValue, $MaximumDigitValue - $MinimumDigitValue + 1)
+        $filteredDigitCharacters = [System.Collections.Generic.List[char]]::new()
+        foreach ($digitCharacter in $DigitCharacters.ToCharArray()) {
+            if ($allowedDigitCharacters.Contains([string]$digitCharacter)) {
+                $filteredDigitCharacters.Add($digitCharacter)
+            }
+        }
+        if ($filteredDigitCharacters.Count -eq 0) {
+            throw 'Набор цифр не содержит значений из выбранного диапазона.'
+        }
+        $effectiveDigitCharacters = -join $filteredDigitCharacters
     }
 
     if ($IncludeDigits) {
@@ -169,8 +229,8 @@ function New-ADUserPassword {
                     -RandomSource $randomSource `
                     -Maximum ($effectiveMaximumDigitCount - $effectiveMinimumDigitCount + 1))
             for ($index = 0; $index -lt $digitCount; $index++) {
-                $characterIndex = Get-ADUserRandomIndex -RandomSource $randomSource -Maximum $digitCharacters.Length
-                $passwordCharacters.Add($digitCharacters[$characterIndex])
+                $characterIndex = Get-ADUserRandomIndex -RandomSource $randomSource -Maximum $effectiveDigitCharacters.Length
+                $passwordCharacters.Add($effectiveDigitCharacters[$characterIndex])
             }
         }
 
