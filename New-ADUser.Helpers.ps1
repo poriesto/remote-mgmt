@@ -60,7 +60,7 @@ function New-ADUserProvisioningData {
         Company          = 'ЦКБМ'
         EmployeeID       = $employeeIdValue
         EmployeeType     = 'Основные'
-        Path             = 'OU=New Object,OU=Domain Object,DC=atom,DC=local'
+        Path             = 'OU=New Object,OU=Domain Objects,DC=atom,DC=local'
     }
 }
 
