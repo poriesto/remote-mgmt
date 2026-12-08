@@ -127,6 +127,24 @@ Disable-RemoteRegistryOnRemotePC -ComputerName PC01
 .\create-ad-user-gui.ps1
 ```
 
+Если сценарий сообщает, что `ActiveDirectory` не найден, проверьте версию PowerShell, пути поиска модулей и доступность модуля именно в той сессии, из которой запускается сценарий:
+
+```powershell
+$PSVersionTable.PSVersion
+Get-Module -ListAvailable -Name ActiveDirectory
+$env:PSModulePath -split ';'
+```
+
+На Windows 10/11 установите компонент RSAT из PowerShell от имени администратора, затем откройте новую сессию PowerShell и повторите проверку:
+
+```powershell
+Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0
+Get-Module -ListAvailable -Name ActiveDirectory
+Import-Module ActiveDirectory
+```
+
+На Windows Server установите модуль командой `Install-WindowsFeature -Name RSAT-AD-PowerShell` из PowerShell от имени администратора. Если модуль уже установлен, но не находится, сравните `$env:PSModulePath` и `$PSVersionTable.PSVersion` в сессии запуска с сессией, где `Get-Module -ListAvailable -Name ActiveDirectory` его обнаруживает. Ошибка `Import-Module` после успешного поиска выводится отдельно.
+
 Заполните фамилию, имя, отчество, e-mail, должность, отдел и табельный номер. E-mail должен быть в домене `ckbm.ru`, а его часть до `@` должна содержать не более 20 латинских букв, цифр, точек, дефисов или символов подчёркивания. Она используется как `SamAccountName`; полный адрес задаётся в UPN и поле e-mail. Имя в Active Directory объединяет имя и отчество, полное имя формируется как «Фамилия Имя Отчество».
 
 Сценарий создает включенную учетную запись с обязательной сменой пароля при первом входе, заполняет компанию `ЦКБМ` и тип сотрудника `Основные`, помещает пользователя в `OU=New Object,OU=Domain Object,DC=atom,DC=local` и добавляет его в `role_Domain_User`. В форме можно настроить длину пароля (от 15 символов), включить или исключить строчные и заглавные латинские буквы, цифры и спецсимволы. Для цифр задаются диапазон допустимых значений (от 0 до 9) и диапазон количества в пароле. По умолчанию включены все типы символов, длина составляет 15 символов, допустимы цифры от 0 до 9 и от 1 до 12 цифр. Настройки, которые не позволяют сформировать пароль заданной длины со всеми выбранными типами символов, отклоняются до создания учетной записи.
