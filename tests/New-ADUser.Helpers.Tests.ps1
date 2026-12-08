@@ -75,6 +75,61 @@ Describe 'New-ADUserPassword' {
         $password | Should -Match '[0-9]'
         $password | Should -Match '[!@#$%^&*()_\-=\+\[\]{};:,.?]'
     }
+
+    It 'honors selected character classes, password length, and digit ranges' {
+        $password = New-ADUserPassword `
+            -Length 23 `
+            -IncludeLowercase $false `
+            -IncludeUppercase $true `
+            -IncludeDigits $true `
+            -IncludeSpecialCharacters $false `
+            -MinimumDigitValue 3 `
+            -MaximumDigitValue 6 `
+            -MinimumDigitCount 4 `
+            -MaximumDigitCount 7
+
+        $password.Length | Should -Be 23
+        $password | Should -Match '^[A-Z3-6]+$'
+        $digitCount = ([regex]::Matches($password, '[0-9]')).Count
+        $digitCount | Should -BeIn @(4, 5, 6, 7)
+    }
+
+    It 'generates only the selected digits when digits are the only enabled class' {
+        $password = New-ADUserPassword `
+            -IncludeLowercase $false `
+            -IncludeUppercase $false `
+            -IncludeDigits $true `
+            -IncludeSpecialCharacters $false `
+            -MinimumDigitValue 2 `
+            -MaximumDigitValue 4 `
+            -MinimumDigitCount 1 `
+            -MaximumDigitCount 15
+
+        $password.Length | Should -Be 15
+        $password | Should -Match '^[2-4]{15}$'
+    }
+
+    It 'rejects configurations without any enabled character class' {
+        {
+            New-ADUserPassword `
+                -IncludeLowercase $false `
+                -IncludeUppercase $false `
+                -IncludeDigits $false `
+                -IncludeSpecialCharacters $false
+        } | Should -Throw '*Выберите хотя бы один тип символов*'
+    }
+
+    It 'rejects digit counts that cannot fit alongside the enabled character classes' {
+        {
+            New-ADUserPassword -MinimumDigitCount 13 -MaximumDigitCount 15
+        } | Should -Throw '*Длина пароля недостаточна*'
+    }
+
+    It 'rejects a digit-value range where the start exceeds the end' {
+        {
+            New-ADUserPassword -MinimumDigitValue 8 -MaximumDigitValue 3
+        } | Should -Throw '*Начало диапазона цифр*'
+    }
 }
 
 Describe 'ConvertTo-ADUserResultCsvLines' {

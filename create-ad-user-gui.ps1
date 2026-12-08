@@ -53,8 +53,8 @@ function Show-ADUserMessage {
 $form = [System.Windows.Forms.Form]::new()
 $form.Text = 'Создание пользователя Active Directory'
 $form.StartPosition = 'CenterScreen'
-$form.Size = [System.Drawing.Size]::new(660, 540)
-$form.MinimumSize = [System.Drawing.Size]::new(660, 540)
+$form.Size = [System.Drawing.Size]::new(660, 760)
+$form.MinimumSize = [System.Drawing.Size]::new(660, 760)
 $form.Font = [System.Drawing.Font]::new('Segoe UI', 9)
 
 $fieldDefinitions = @(
@@ -79,21 +79,108 @@ foreach ($field in $fieldDefinitions) {
     $rowY += 42
 }
 
-$destinationLabel = New-ADUserLabel -Text 'Организация: ЦКБМ; тип: Основные; группа: role_Domain_User' -X 18 -Y 316 -Width 610
+$passwordOptions = [System.Windows.Forms.GroupBox]::new()
+$passwordOptions.Text = 'Настройки пароля'
+$passwordOptions.Location = [System.Drawing.Point]::new(18, 310)
+$passwordOptions.Size = [System.Drawing.Size]::new(610, 190)
+$form.Controls.Add($passwordOptions)
+
+$passwordOptionsCheckBoxes = @{}
+$passwordCheckBoxDefinitions = @(
+    @{ Key = 'IncludeSpecialCharacters'; Text = 'Спецсимволы'; X = 18; Width = 125 }
+    @{ Key = 'IncludeUppercase'; Text = 'Заглавные'; X = 155; Width = 115 }
+    @{ Key = 'IncludeLowercase'; Text = 'Строчные'; X = 285; Width = 105 }
+    @{ Key = 'IncludeDigits'; Text = 'Цифры'; X = 405; Width = 100 }
+)
+foreach ($definition in $passwordCheckBoxDefinitions) {
+    $checkBox = [System.Windows.Forms.CheckBox]::new()
+    $checkBox.Text = $definition.Text
+    $checkBox.Location = [System.Drawing.Point]::new($definition.X, 25)
+    $checkBox.Size = [System.Drawing.Size]::new($definition.Width, 24)
+    $checkBox.Checked = $true
+    $passwordOptions.Controls.Add($checkBox)
+    $passwordOptionsCheckBoxes[$definition.Key] = $checkBox
+}
+
+$passwordOptions.Controls.Add((New-ADUserLabel -Text 'Длина пароля:' -X 18 -Y 54 -Width 130))
+$passwordLengthInput = [System.Windows.Forms.NumericUpDown]::new()
+$passwordLengthInput.Location = [System.Drawing.Point]::new(155, 55)
+$passwordLengthInput.Size = [System.Drawing.Size]::new(75, 26)
+$passwordLengthInput.Minimum = 15
+$passwordLengthInput.Maximum = 256
+$passwordLengthInput.Value = 15
+$passwordOptions.Controls.Add($passwordLengthInput)
+
+$passwordOptions.Controls.Add((New-ADUserLabel -Text 'Значения цифр:' -X 18 -Y 84 -Width 180))
+$minimumDigitValueInput = [System.Windows.Forms.NumericUpDown]::new()
+$minimumDigitValueInput.Location = [System.Drawing.Point]::new(205, 85)
+$minimumDigitValueInput.Size = [System.Drawing.Size]::new(55, 26)
+$minimumDigitValueInput.Minimum = 0
+$minimumDigitValueInput.Maximum = 9
+$minimumDigitValueInput.Value = 0
+$passwordOptions.Controls.Add($minimumDigitValueInput)
+$passwordOptions.Controls.Add((New-ADUserLabel -Text '—' -X 267 -Y 84 -Width 20))
+$maximumDigitValueInput = [System.Windows.Forms.NumericUpDown]::new()
+$maximumDigitValueInput.Location = [System.Drawing.Point]::new(290, 85)
+$maximumDigitValueInput.Size = [System.Drawing.Size]::new(55, 26)
+$maximumDigitValueInput.Minimum = 0
+$maximumDigitValueInput.Maximum = 9
+$maximumDigitValueInput.Value = 9
+$passwordOptions.Controls.Add($maximumDigitValueInput)
+
+$passwordOptions.Controls.Add((New-ADUserLabel -Text 'Количество цифр:' -X 18 -Y 116 -Width 180))
+$minimumDigitCountInput = [System.Windows.Forms.NumericUpDown]::new()
+$minimumDigitCountInput.Location = [System.Drawing.Point]::new(205, 117)
+$minimumDigitCountInput.Size = [System.Drawing.Size]::new(55, 26)
+$minimumDigitCountInput.Minimum = 1
+$minimumDigitCountInput.Maximum = 256
+$minimumDigitCountInput.Value = 1
+$passwordOptions.Controls.Add($minimumDigitCountInput)
+$passwordOptions.Controls.Add((New-ADUserLabel -Text '—' -X 267 -Y 116 -Width 20))
+$maximumDigitCountInput = [System.Windows.Forms.NumericUpDown]::new()
+$maximumDigitCountInput.Location = [System.Drawing.Point]::new(290, 117)
+$maximumDigitCountInput.Size = [System.Drawing.Size]::new(55, 26)
+$maximumDigitCountInput.Minimum = 1
+$maximumDigitCountInput.Maximum = 256
+$maximumDigitCountInput.Value = 12
+$passwordOptions.Controls.Add($maximumDigitCountInput)
+
+$updatePasswordOptionAvailability = {
+    $digitsEnabled = $passwordOptionsCheckBoxes.IncludeDigits.Checked
+    $minimumDigitValueInput.Enabled = $digitsEnabled
+    $maximumDigitValueInput.Enabled = $digitsEnabled
+    $minimumDigitCountInput.Enabled = $digitsEnabled
+    $maximumDigitCountInput.Enabled = $digitsEnabled
+
+    $maximumDigitCountInput.Maximum = $passwordLengthInput.Value
+    if ($maximumDigitCountInput.Value -gt $maximumDigitCountInput.Maximum) {
+        $maximumDigitCountInput.Value = $maximumDigitCountInput.Maximum
+    }
+    $minimumDigitCountInput.Maximum = $maximumDigitCountInput.Value
+    if ($minimumDigitCountInput.Value -gt $minimumDigitCountInput.Maximum) {
+        $minimumDigitCountInput.Value = $minimumDigitCountInput.Maximum
+    }
+}
+$passwordOptionsCheckBoxes.IncludeDigits.Add_CheckedChanged($updatePasswordOptionAvailability)
+$passwordLengthInput.Add_ValueChanged($updatePasswordOptionAvailability)
+$maximumDigitCountInput.Add_ValueChanged($updatePasswordOptionAvailability)
+$updatePasswordOptionAvailability.Invoke()
+
+$destinationLabel = New-ADUserLabel -Text 'Организация: ЦКБМ; тип: Основные; группа: role_Domain_User' -X 18 -Y 510 -Width 610
 $destinationLabel.Size = [System.Drawing.Size]::new(610, 28)
 $form.Controls.Add($destinationLabel)
-$ouLabel = New-ADUserLabel -Text 'OU=New Object,OU=Domain Object,DC=atom,DC=local' -X 18 -Y 345 -Width 610
+$ouLabel = New-ADUserLabel -Text 'OU=New Object,OU=Domain Object,DC=atom,DC=local' -X 18 -Y 539 -Width 610
 $ouLabel.Size = [System.Drawing.Size]::new(610, 28)
 $form.Controls.Add($ouLabel)
 
 $createButton = [System.Windows.Forms.Button]::new()
 $createButton.Text = 'Создать пользователя'
-$createButton.Location = [System.Drawing.Point]::new(205, 390)
+$createButton.Location = [System.Drawing.Point]::new(205, 580)
 $createButton.Size = [System.Drawing.Size]::new(190, 36)
 $form.Controls.Add($createButton)
 
-$statusLabel = New-ADUserLabel -Text 'Готово к созданию учетной записи.' -X 18 -Y 440 -Width 610
-$statusLabel.Size = [System.Drawing.Size]::new(610, 40)
+$statusLabel = New-ADUserLabel -Text 'Готово к созданию учетной записи.' -X 18 -Y 630 -Width 610
+$statusLabel.Size = [System.Drawing.Size]::new(610, 55)
 $statusLabel.Anchor = 'Top, Left, Right'
 $form.Controls.Add($statusLabel)
 
@@ -113,6 +200,17 @@ $createButton.Add_Click({
                 -Department $inputBoxes.Department.Text `
                 -EmployeeID $inputBoxes.EmployeeID.Text
 
+            $password = New-ADUserPassword `
+                -Length ([int]$passwordLengthInput.Value) `
+                -IncludeLowercase $passwordOptionsCheckBoxes.IncludeLowercase.Checked `
+                -IncludeUppercase $passwordOptionsCheckBoxes.IncludeUppercase.Checked `
+                -IncludeDigits $passwordOptionsCheckBoxes.IncludeDigits.Checked `
+                -IncludeSpecialCharacters $passwordOptionsCheckBoxes.IncludeSpecialCharacters.Checked `
+                -MinimumDigitValue ([int]$minimumDigitValueInput.Value) `
+                -MaximumDigitValue ([int]$maximumDigitValueInput.Value) `
+                -MinimumDigitCount ([int]$minimumDigitCountInput.Value) `
+                -MaximumDigitCount ([int]$maximumDigitCountInput.Value)
+
             $existingUser = Get-ADUser -Filter "SamAccountName -eq '$($provisioningData.SamAccountName)'" -ErrorAction Stop
             if ($existingUser) {
                 throw "Пользователь с логином '$($provisioningData.SamAccountName)' уже существует."
@@ -121,7 +219,6 @@ $createButton.Add_Click({
             Get-ADOrganizationalUnit -Identity $provisioningData.Path -ErrorAction Stop | Out-Null
             Get-ADGroup -Identity 'role_Domain_User' -ErrorAction Stop | Out-Null
 
-            $password = New-ADUserPassword
             $securePassword = ConvertTo-SecureString -String $password -AsPlainText -Force
             try {
                 New-ADUser `

@@ -84,27 +84,103 @@ function Get-ADUserRandomIndex {
 
 function New-ADUserPassword {
     [CmdletBinding()]
-    param ()
+    param (
+        [ValidateRange(15, 256)]
+        [int]$Length = 15,
+        [bool]$IncludeLowercase = $true,
+        [bool]$IncludeUppercase = $true,
+        [bool]$IncludeDigits = $true,
+        [bool]$IncludeSpecialCharacters = $true,
+        [ValidateRange(0, 9)]
+        [int]$MinimumDigitValue = 0,
+        [ValidateRange(0, 9)]
+        [int]$MaximumDigitValue = 9,
+        [ValidateRange(0, 256)]
+        [int]$MinimumDigitCount = 1,
+        [ValidateRange(0, 256)]
+        [int]$MaximumDigitCount = 15
+    )
+
+    if (-not ($IncludeLowercase -or $IncludeUppercase -or $IncludeDigits -or $IncludeSpecialCharacters)) {
+        throw 'Выберите хотя бы один тип символов для пароля.'
+    }
+
+    if ($IncludeDigits) {
+        if ($MinimumDigitValue -gt $MaximumDigitValue) {
+            throw 'Начало диапазона цифр не может быть больше его конца.'
+        }
+        if ($MinimumDigitCount -lt 1 -or $MinimumDigitCount -gt $MaximumDigitCount) {
+            throw 'Укажите корректный диапазон количества цифр, начиная минимум с одной цифры.'
+        }
+        if ($MaximumDigitCount -gt $Length) {
+            throw 'Максимальное количество цифр не может превышать длину пароля.'
+        }
+    }
+
+    $nonDigitCharacterSets = [System.Collections.Generic.List[string]]::new()
+    if ($IncludeLowercase) {
+        $nonDigitCharacterSets.Add('abcdefghijklmnopqrstuvwxyz')
+    }
+    if ($IncludeUppercase) {
+        $nonDigitCharacterSets.Add('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+    }
+    if ($IncludeSpecialCharacters) {
+        $nonDigitCharacterSets.Add('!@#$%^&*()-_=+[]{};:,.?')
+    }
+    $nonDigitCharacters = $nonDigitCharacterSets -join ''
+    $requiredNonDigitCount = $nonDigitCharacterSets.Count
+    $digitCharacters = if ($IncludeDigits) {
+        '0123456789'.Substring($MinimumDigitValue, $MaximumDigitValue - $MinimumDigitValue + 1)
+    }
+    else {
+        ''
+    }
+
+    if ($IncludeDigits) {
+        if ($requiredNonDigitCount -eq 0) {
+            if ($MinimumDigitCount -gt $Length -or $MaximumDigitCount -lt $Length) {
+                throw 'Если выбраны только цифры, диапазон их количества должен включать всю длину пароля.'
+            }
+            $effectiveMinimumDigitCount = $Length
+            $effectiveMaximumDigitCount = $Length
+        }
+        else {
+            $effectiveMinimumDigitCount = $MinimumDigitCount
+            $effectiveMaximumDigitCount = [Math]::Min($MaximumDigitCount, $Length - $requiredNonDigitCount)
+            if ($MinimumDigitCount -gt $effectiveMaximumDigitCount) {
+                throw 'Длина пароля недостаточна для выбранного количества цифр и остальных включенных типов символов.'
+            }
+        }
+    }
 
     $randomSource = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     try {
-        $characterSets = @(
-            'abcdefghijklmnopqrstuvwxyz'
-            'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-            '0123456789'
-            '!@#$%^&*()-_=+[]{};:,.?'
-        )
-        $allCharacters = $characterSets -join ''
         $passwordCharacters = [System.Collections.Generic.List[char]]::new()
+        $digitCount = 0
 
-        foreach ($characterSet in $characterSets) {
+        foreach ($characterSet in $nonDigitCharacterSets) {
             $index = Get-ADUserRandomIndex -RandomSource $randomSource -Maximum $characterSet.Length
             $passwordCharacters.Add($characterSet[$index])
         }
+        $nonDigitCount = $nonDigitCharacterSets.Count
 
-        while ($passwordCharacters.Count -lt 15) {
-            $index = Get-ADUserRandomIndex -RandomSource $randomSource -Maximum $allCharacters.Length
-            $passwordCharacters.Add($allCharacters[$index])
+        if ($IncludeDigits) {
+            $digitCount = $effectiveMinimumDigitCount + (Get-ADUserRandomIndex `
+                    -RandomSource $randomSource `
+                    -Maximum ($effectiveMaximumDigitCount - $effectiveMinimumDigitCount + 1))
+            for ($index = 0; $index -lt $digitCount; $index++) {
+                $characterIndex = Get-ADUserRandomIndex -RandomSource $randomSource -Maximum $digitCharacters.Length
+                $passwordCharacters.Add($digitCharacters[$characterIndex])
+            }
+        }
+
+        while ($passwordCharacters.Count -lt $Length) {
+            if ($nonDigitCharacters.Length -eq 0 -or $nonDigitCount -ge ($Length - $digitCount)) {
+                throw 'Не удалось сформировать пароль с указанными настройками.'
+            }
+            $index = Get-ADUserRandomIndex -RandomSource $randomSource -Maximum $nonDigitCharacters.Length
+            $passwordCharacters.Add($nonDigitCharacters[$index])
+            $nonDigitCount++
         }
 
         for ($index = $passwordCharacters.Count - 1; $index -gt 0; $index--) {
