@@ -89,7 +89,7 @@ function Deploy-MsiToRemoteComputer {
                 throw "MSI-пакет не найден на компьютере: $PathToMsi"
             }
 
-            $arguments = @('/i', "`"$PathToMsi`"", '/quiet')
+            $arguments = @('/i', "`"$PathToMsi`"", '/quiet /norestart')
             $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -PassThru -ErrorAction Stop
             if (-not $process.WaitForExit(1800 * 1000)) {
                 try { $process.Kill() }
