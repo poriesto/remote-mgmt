@@ -9,18 +9,6 @@ if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
 
 . (Join-Path $PSScriptRoot 'New-ADUser.Helpers.ps1')
 
-$adModules = Get-Module -ListAvailable -Name ActiveDirectory
-<#if (-not $adModules) {
-    throw @'
-Модуль ActiveDirectory не найден в путях текущей сессии PowerShell.
-Проверьте версию PowerShell, список модулей и пути поиска:
-  $PSVersionTable.PSVersion
-  Get-Module -ListAvailable -Name ActiveDirectory
-  $env:PSModulePath -split ';'
-Установите RSAT-AD-PowerShell и запустите сценарий в Windows PowerShell 5.1.
-Инструкции по установке приведены в README.md.
-'@
-}#>
 Import-Module ActiveDirectory -ErrorAction Stop
 
 Add-Type -AssemblyName System.Windows.Forms
