@@ -348,3 +348,38 @@ function Add-ADUserCreationResult {
         [System.Text.UTF8Encoding]::new($false)
     )
 }
+
+function Get-ADUSerGroups{
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [string]$SamAccountName
+    )
+
+    try {
+        $user = Get-ADUser -Identity $SamAccountName -Properties MemberOf -ErrorAction Stop
+        $groups = $user.MemberOf | ForEach-Object { (Get-ADGroup -Identity $_).Name }
+        return $groups
+    }
+    catch {
+        Write-Warning "Не удалось получить группы для пользователя '$SamAccountName': $_"
+        return @()
+    }
+}
+
+function Get-UserComputer {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [string]$SamAccountName
+    )
+
+    try {
+        $computer = Get-ADComputer -Properties Name -Filter {Description -like "*$SamAccountName*" } -ErrorAction Stop
+        return $computer
+    }
+    catch {
+        Write-Warning "Не удалось получить компьютер для пользователя '$SamAccountName': $_"
+        return $null
+    }
+}
