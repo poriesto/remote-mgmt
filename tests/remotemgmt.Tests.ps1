@@ -76,10 +76,8 @@ Describe 'remote operation logging' {
             $entries[2].OperationId | Should -Be $entries[3].OperationId
             $entries[0].Account | Should -Not -BeNullOrEmpty
             $timestamp = [DateTimeOffset]$entries[0].Timestamp
-            $timestamp.Offset |
-                Should -Be ([TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now))
-            $timestamp.UtcTicks |
-                Should -Be (([DateTimeOffset]$entries[0].TimestampUtc).UtcTicks)
+            $timestamp.Offset | Should -Be ([TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now))
+            $timestamp.UtcTicks | Should -Be (([DateTimeOffset]$entries[0].TimestampUtc).UtcTicks)
         }
         finally {
             if ($null -eq $originalLogPath) {

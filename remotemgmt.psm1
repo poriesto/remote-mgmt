@@ -163,7 +163,7 @@ function Start-RemoteProgram
         [string] $ArgumentList
     )
     try {
-        Write-Host "Выполняется запуск программы $AppPath с параметрами\n$ArgumentList\nПК - $ComputerName"
+        Write-Information "Выполняется запуск программы $AppPath с параметрами`n$ArgumentList`nПК - $ComputerName"
         $response = Invoke-Command -ComputerName $ComputerName -ScriptBlock{
             Start-Process -FilePath $using:AppPath -ArgumentList $using:ArgumentList
         }
