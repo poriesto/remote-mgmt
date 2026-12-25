@@ -145,6 +145,28 @@ Describe 'remote operation logging' {
             }
         }
     }
+
+    It 'supports skipped script log entries and filtering' {
+        $originalLogPath = $env:REMOTEMGMT_LOG_PATH
+        $env:REMOTEMGMT_LOG_PATH = Join-Path $TestDrive 'script-helper-skipped.jsonl'
+
+        try {
+            Write-RemoteMgmtScriptLog -OperationId 'script-op' -FunctionName 'Example-Action' `
+                -Status Skipped -Message 'Skipped by ShouldProcess.'
+
+            $entry = Get-RemoteMgmtLog -Status Skipped
+            $entry.Status | Should -Be 'Skipped'
+            $entry.Message | Should -Be 'Skipped by ShouldProcess.'
+        }
+        finally {
+            if ($null -eq $originalLogPath) {
+                Remove-Item Env:REMOTEMGMT_LOG_PATH -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:REMOTEMGMT_LOG_PATH = $originalLogPath
+            }
+        }
+    }
 }
 
 Describe 'Get-RemoteMgmtLog' {
@@ -781,6 +803,138 @@ Describe 'Install-ExeOnRemotePC' {
         $result.Status | Should -Be 'Failed'
         $result.Success | Should -BeFalse
         Should -Invoke -CommandName Open-RemoteSession -ModuleName remotemgmt -Times 0 -Exactly
+    }
+}
+
+Describe 'deployexeonpc parallel processing' {
+    It 'limits concurrent installations and preserves target order' {
+        $testScriptDirectory = Join-Path $TestDrive 'parallel-deployment'
+        New-Item -Path $testScriptDirectory -ItemType Directory -Force | Out-Null
+        $scriptPath = Join-Path $testScriptDirectory 'deployexeonpc.ps1'
+        $modulePath = Join-Path $testScriptDirectory 'remotemgmt.psm1'
+        $helperPath = Join-Path $testScriptDirectory 'RemoteMgmt.ScriptHelpers.ps1'
+        $exePath = Join-Path $testScriptDirectory 'setup.exe'
+        $logPath = Join-Path $testScriptDirectory 'deployment.jsonl'
+        $whatIfLogPath = Join-Path $testScriptDirectory 'whatif.jsonl'
+        $trackerPath = Join-Path $testScriptDirectory 'concurrency.txt'
+        $mutexName = 'RemoteMgmt-Test-' + [Guid]::NewGuid().ToString('N')
+        $originalLogPath = $env:REMOTEMGMT_LOG_PATH
+        $originalTrackerPath = $env:REMOTEMGMT_TEST_TRACKER_PATH
+        $originalMutexName = $env:REMOTEMGMT_TEST_MUTEX_NAME
+
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../deployexeonpc.ps1') -Destination $scriptPath
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../RemoteMgmt.ScriptHelpers.ps1') -Destination $helperPath
+        Set-Content -LiteralPath $exePath -Value 'test'
+        Set-Content -LiteralPath $trackerPath -Value "0`n0"
+        @'
+function Install-ExeOnRemotePC {
+    param (
+        [string]$ComputerName,
+        [string]$ExePath,
+        [string]$ExeArgs,
+        [int]$TimeoutSeconds
+    )
+
+    $mutex = [System.Threading.Mutex]::new($false, $env:REMOTEMGMT_TEST_MUTEX_NAME)
+    try {
+        $null = $mutex.WaitOne()
+        $state = [System.IO.File]::ReadAllText($env:REMOTEMGMT_TEST_TRACKER_PATH) -split "`r?`n"
+        $active = [int]$state[0] + 1
+        $peak = [Math]::Max([int]$state[1], $active)
+        [System.IO.File]::WriteAllText($env:REMOTEMGMT_TEST_TRACKER_PATH, "$active`n$peak")
+    }
+    finally {
+        $mutex.ReleaseMutex()
+        $mutex.Dispose()
+    }
+
+    Start-Sleep -Milliseconds 300
+
+    $mutex = [System.Threading.Mutex]::new($false, $env:REMOTEMGMT_TEST_MUTEX_NAME)
+    try {
+        $null = $mutex.WaitOne()
+        $state = [System.IO.File]::ReadAllText($env:REMOTEMGMT_TEST_TRACKER_PATH) -split "`r?`n"
+        $active = [int]$state[0] - 1
+        [System.IO.File]::WriteAllText($env:REMOTEMGMT_TEST_TRACKER_PATH, "$active`n$($state[1])")
+    }
+    finally {
+        $mutex.ReleaseMutex()
+        $mutex.Dispose()
+    }
+
+    [pscustomobject]@{
+        ComputerName = $ComputerName
+        ExePath      = $ExePath
+        Status       = 'Installed'
+        Success      = $true
+        ExitCode     = 0
+        NeedsReboot  = $false
+        Message      = "Installed on $ComputerName."
+    }
+}
+
+Export-ModuleMember -Function Install-ExeOnRemotePC
+'@ | Set-Content -LiteralPath $modulePath
+
+        $env:REMOTEMGMT_TEST_TRACKER_PATH = $trackerPath
+        $env:REMOTEMGMT_TEST_MUTEX_NAME = $mutexName
+
+        try {
+            $results = @(
+                & $scriptPath -ExePath $exePath -ComputerName @('pc01', 'pc02', 'pc03', 'pc04') `
+                    -ThrottleLimit 2 -LogPath $logPath
+            )
+            $tracker = [System.IO.File]::ReadAllText($trackerPath) -split "`r?`n"
+            $entries = @(Get-Content -LiteralPath $logPath | ForEach-Object { ConvertFrom-Json $_ })
+
+            $results | Should -HaveCount 4
+            ($results.ComputerName -join ',') | Should -Be 'pc01,pc02,pc03,pc04'
+            ($results | Where-Object { -not $_.Success }) | Should -BeNullOrEmpty
+            [int]$tracker[1] | Should -Be 2
+            @($entries | Where-Object { $_.Status -eq 'Started' -and $_.ComputerName }).Count |
+                Should -Be 4
+            @($entries | Where-Object { $_.Status -eq 'Succeeded' -and $_.ComputerName }).Count |
+                Should -Be 4
+            @($entries | Where-Object { $_.Status -eq 'Succeeded' -and -not $_.ComputerName }).Count |
+                Should -Be 1
+            $entries[1].Parameters.ThrottleLimit | Should -Be 2
+
+            $whatIfResults = @(
+                & $scriptPath -ExePath $exePath -ComputerName @('pc01', 'pc02') `
+                    -ThrottleLimit 2 -LogPath $whatIfLogPath -WhatIf
+            )
+            $trackerAfterWhatIf = [System.IO.File]::ReadAllText($trackerPath) -split "`r?`n"
+            $whatIfEntries = @(
+                Get-Content -LiteralPath $whatIfLogPath | ForEach-Object { ConvertFrom-Json $_ }
+            )
+            $whatIfResults | Should -HaveCount 2
+            @($whatIfResults | Where-Object { $_.Status -eq 'Skipped' }).Count | Should -Be 2
+            [int]$trackerAfterWhatIf[0] | Should -Be 0
+            [int]$trackerAfterWhatIf[1] | Should -Be 2
+            @($whatIfEntries | Where-Object { $_.Status -eq 'Skipped' }).Count | Should -Be 2
+        }
+        finally {
+            Get-Module | Where-Object { $_.Path -eq $modulePath } |
+                Remove-Module -Force -ErrorAction SilentlyContinue
+            if ($null -eq $originalLogPath) {
+                Remove-Item Env:REMOTEMGMT_LOG_PATH -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:REMOTEMGMT_LOG_PATH = $originalLogPath
+            }
+            if ($null -eq $originalTrackerPath) {
+                Remove-Item Env:REMOTEMGMT_TEST_TRACKER_PATH -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:REMOTEMGMT_TEST_TRACKER_PATH = $originalTrackerPath
+            }
+            if ($null -eq $originalMutexName) {
+                Remove-Item Env:REMOTEMGMT_TEST_MUTEX_NAME -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:REMOTEMGMT_TEST_MUTEX_NAME = $originalMutexName
+            }
+        }
     }
 }
 

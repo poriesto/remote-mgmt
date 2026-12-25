@@ -90,7 +90,7 @@ $form.Controls.Add($toPicker)
 $form.Controls.Add((New-LogLabel 'Статус:' 545 53 60))
 $statusBox = [System.Windows.Forms.ComboBox]::new()
 $statusBox.DropDownStyle = 'DropDownList'
-[void]$statusBox.Items.AddRange(@('Все', 'Started', 'Succeeded', 'Failed'))
+[void]$statusBox.Items.AddRange(@('Все', 'Started', 'Succeeded', 'Failed', 'Skipped'))
 $statusBox.SelectedIndex = 0
 $statusBox.Location = [System.Drawing.Point]::new(605, 53)
 $statusBox.Size = [System.Drawing.Size]::new(125, 26)

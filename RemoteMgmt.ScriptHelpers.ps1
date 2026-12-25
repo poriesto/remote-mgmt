@@ -34,7 +34,7 @@ function Write-RemoteMgmtScriptLog {
 
         [string]$ComputerName,
 
-        [ValidateSet('Started', 'Succeeded', 'Failed')]
+        [ValidateSet('Started', 'Succeeded', 'Failed', 'Skipped')]
         [string]$Status,
 
         [string]$Message,

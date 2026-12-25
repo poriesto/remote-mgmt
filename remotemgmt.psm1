@@ -1129,7 +1129,7 @@ function Write-RemoteMgmtLog {
         [string]$ComputerName,
         [string]$Target,
         [System.Collections.IDictionary]$Parameters,
-        [ValidateSet('Started', 'Succeeded', 'Failed')]
+        [ValidateSet('Started', 'Succeeded', 'Failed', 'Skipped')]
         [string]$Status,
         [string]$Message
     )
@@ -1183,7 +1183,7 @@ function Get-RemoteMgmtLog {
 
         [DateTimeOffset]$To,
 
-        [ValidateSet('Started', 'Succeeded', 'Failed')]
+        [ValidateSet('Started', 'Succeeded', 'Failed', 'Skipped')]
         [string[]]$Status,
 
         [string]$FunctionName,
